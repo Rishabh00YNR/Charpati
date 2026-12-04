@@ -8,7 +8,7 @@ import { desktopLayout, hOf, phoneLayout, type Box, type Layout } from './layout
 import { Flights, useTableMotion } from './motion';
 
 // A card at a spot on the table: a button when it can be tapped.
-function At({ box, children, onTap, cls = '', label, style, lift = 0, hide = false, glow }: {
+export function At({ box, children, onTap, cls = '', label, style, lift = 0, hide = false, glow }: {
   box: Box; children: ReactNode; onTap?: () => void; cls?: string; label?: string; style?: CSSProperties; lift?: number; hide?: boolean; glow?: string;
 }) {
   const s: CSSProperties = {
@@ -20,18 +20,19 @@ function At({ box, children, onTap, cls = '', label, style, lift = 0, hide = fal
     ? <button type="button" className={c} style={s} onClick={onTap} aria-label={label}>{children}</button>
     : <div className={c} style={s} role={label ? 'img' : undefined} aria-label={label}>{children}</div>;
 }
-const face = (c: Card | null, w: number) => (c ? <CardFace rank={c.r} suit={c.s} w={w} /> : <CardBack w={w} />);
+export const face = (c: Card | null, w: number) => (c ? <CardFace rank={c.r} suit={c.s} w={w} /> : <CardBack w={w} />);
 const isPow = (c: Card) => c.r in POWERS;
 
 // The room's log is shared text; say "your" and "You" to the person it's about.
-function personal(t: string, me: string | undefined) {
+export function personal(t: string, me: string | undefined) {
   if (!me) return t;
   const n = me.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  let out = t.replace(new RegExp(`(^|\\s)${n}'s\\b`, 'g'), '$1your');
+  let out = t.replace(new RegExp(`(^|\\s)${n}'s\\b`, 'g'), '$1your').replace(new RegExp(`\\basked ${n} for\\b`), 'asked you for');
   if (new RegExp(`^${n} `).test(out)) {
     out = out
       .replace(new RegExp(`^${n} is `), 'You are ').replace(new RegExp(`^${n} was `), 'You were ')
-      .replace(new RegExp(`^${n} goes `), 'You go ').replace(new RegExp(`^${n} `), 'You ')
+      .replace(new RegExp(`^${n} (goes|wins|calls|has) `), (_, v: string) => `You ${{ goes: 'go', wins: 'win', calls: 'call', has: 'have' }[v]} `)
+      .replace(new RegExp(`^${n} `), 'You ')
       .replace(/\btheir (own )?card/g, 'your $1card').replace(/\bfor them\b/, 'for you');
   }
   return out;

@@ -1,4 +1,6 @@
-import type { Gem } from '@/shared/engine';
+import type { GameKind, Gem } from '@/shared/engine';
+
+export const GAME_NAME: Record<GameKind, string> = { charpati: 'Charpati', teenpatti: 'Teen Patti' };
 
 // Where the room server lives: the deployed Cloudflare worker in production, and `npm run dev` in
 // server/ while developing. NEXT_PUBLIC_ROOMS_HOST overrides both.
@@ -14,7 +16,7 @@ export const newCode = () => Array.from(crypto.getRandomValues(new Uint32Array(4
 export const cleanCode = (s: string) => s.toUpperCase().split('').filter(c => CODE_CHARS.includes(c)).join('').slice(0, 6);
 export const isCode = (s: string) => /^[A-HJ-NP-Z2-9]{4,6}$/.test(s);
 
-export type RoomInfo = { phase: 'lobby' | 'memorize' | 'play' | 'end' | 'closed'; players: number; open: boolean; size?: 'small' | 'big' };
+export type RoomInfo = { phase: 'lobby' | 'memorize' | 'play' | 'end' | 'closed'; players: number; open: boolean; size?: 'small' | 'big'; game?: GameKind };
 export async function roomInfo(code: string): Promise<RoomInfo | null> {
   try {
     const res = await fetch(`${roomsHttp}/parties/room/${code}`, { cache: 'no-store' });
@@ -30,6 +32,9 @@ const read = <T,>(key: string): T | null => { try { const v = localStorage.getIt
 const write = (key: string, value: unknown) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode */ } };
 export const loadProfile = () => read<Profile>('charpati:profile');
 export const saveProfile = (p: Profile) => write('charpati:profile', p);
+// The game last picked on the Play screen.
+export const loadGame = (): GameKind => (read<string>('charpati:game') === 'teenpatti' ? 'teenpatti' : 'charpati');
+export const saveGame = (g: GameKind) => write('charpati:game', g);
 export const loadSeatToken = (code: string) => read<string>(`charpati:seat:${code}`);
 export const saveSeatToken = (code: string, token: string) => write(`charpati:seat:${code}`, token);
 export const clearSeatToken = (code: string) => { try { localStorage.removeItem(`charpati:seat:${code}`); } catch { /* ignore */ } };

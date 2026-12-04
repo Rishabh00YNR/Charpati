@@ -10,12 +10,14 @@ import { CardBack, CardFace, PowerCard, type PowerRank } from '@/components/Card
 import { POWERS, type Card, type Fx, type View } from '@/shared/engine';
 import { hOf, type Box } from './layout';
 
-export type Face = { back: true } | { card: Card; art?: boolean }; // art: draw a power card with its picture
+// art: draw a power card with its picture. chip: a Teen Patti chip on its way to or from the pot.
+export type Face = { back: true } | { card: Card; art?: boolean } | { chip: true };
 const BACK: Face = { back: true };
 const faceOf = (c: Card | null | undefined, art = false): Face => (c ? { card: c, art } : BACK);
 const isPowerCard = (c: Card) => c.r === '7' || c.r === 'J' || c.r === 'Q' || c.r === 'K';
 
 export function faceEl(f: Face, w: number) {
+  if ('chip' in f) return <span className="tp-coin fly" />;
   if ('back' in f) return <CardBack w={w} />;
   return f.art && isPowerCard(f.card)
     ? <PowerCard rank={f.card.r as PowerRank} suit={f.card.s} w={w} />

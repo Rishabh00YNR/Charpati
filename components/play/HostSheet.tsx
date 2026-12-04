@@ -70,13 +70,18 @@ export default function HostSheet({ view, send, onClose }: { view: View; send: (
         {view.phase === 'lobby' && view.seats.length < view.limit && (
           <button type="button" className="btn ghost big" onClick={() => send({ t: 'addBot' })}>+ Add a bot</button>
         )}
-        {inGame && others.length > 0 && <p>Removing someone mid-game hands their cards to a bot until the game ends.</p>}
+        {inGame && others.length > 0 && (
+          <p>{view.game === 'teenpatti'
+            ? 'Removing someone mid-game packs their cards, and they sit out the rest of the game.'
+            : 'Removing someone mid-game hands their cards to a bot until the game ends.'}</p>
+        )}
 
         {inGame && (
           <button type="button" className={`btn ghost big${confirm === 'end' ? ' warn' : ''}`} onClick={() => twice('end', () => { send({ t: 'endGame' }); onClose(); })}>
             {confirm === 'end' ? 'Tap again to end the game now' : 'End this game now'}
           </button>
         )}
+        {inGame && view.game === 'teenpatti' && <p>Ending now gives back the chips in the pot. Most chips wins.</p>}
         {view.phase === 'end' && <button type="button" className="btn big" onClick={() => { send({ t: 'rematch' }); onClose(); }}>Start a new game</button>}
         <button type="button" className="btn big" onClick={onClose}>Done</button>
       </div>

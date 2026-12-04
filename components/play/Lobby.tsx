@@ -5,8 +5,9 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import QRCode from 'qrcode';
-import { GEMS, MIN_SEATS, handSize, type Gem, type Move, type SeatView, type View } from '@/shared/engine';
-import { GEM_COLOR } from '@/lib/rooms';
+import { GEMS, handSize, minSeats, type GameKind, type Gem, type Move, type SeatView, type View } from '@/shared/engine';
+import { BOOT, START_CHIPS, fmt } from '@/shared/teenpatti';
+import { GAME_NAME, GEM_COLOR } from '@/lib/rooms';
 
 type Props = {
   code: string;
@@ -85,7 +86,7 @@ const CodeChip = ({ code, compact = false }: { code: string; compact?: boolean }
   <span className="fl-chip" aria-label={`Table ${code}`}>{!compact && <small>TABLE</small>}{code}</span>
 );
 
-function Seg({ label, options, value, onPick }: { label: string; options: { value: number; top: string; sub: string }[]; value: number; onPick: (v: number) => void }) {
+function Seg<T extends string | number>({ label, options, value, onPick }: { label: string; options: { value: T; top: string; sub: string }[]; value: T; onPick: (v: T) => void }) {
   return (
     <div className="fl-seg" role="radiogroup" aria-label={label}>
       {options.map(o => (
@@ -116,13 +117,13 @@ function SeatsStrip({ seats, you, host, fresh, limit }: { seats: SeatView[]; you
 }
 
 // A little felt table with everyone in their seat, you at the bottom.
-function TablePreview({ seats, you }: { seats: SeatView[]; you: number }) {
+function TablePreview({ seats, you, game }: { seats: SeatView[]; you: number; game: GameKind }) {
   const n = seats.length;
   return (
     <div className="fl-mini" aria-label={`${n} players at the table`}>
       <div className="felt" />
       <div className="mfan" aria-hidden="true"><span /><span /><span /></div>
-      <span className="cap">{handSize(n)} CARDS EACH</span>
+      <span className="cap">{game === 'teenpatti' ? `${fmt(START_CHIPS)} CHIPS EACH` : `${handSize(n)} CARDS EACH`}</span>
       {seats.map((s, i) => {
         const j = (i - you + n) % n, a = ((90 + (j * 360) / n) * Math.PI) / 180;
         const x = 175 + (n > 5 ? 150 : 136) * Math.cos(a), y = 84 + (n > 5 ? 66 : 60) * Math.sin(a);
@@ -137,25 +138,35 @@ function TablePreview({ seats, you }: { seats: SeatView[]; you: number }) {
   );
 }
 
-const TIPS = [
-  { t: 'Remember your cards', b: 'You see your cards once, then they go face down. Keep them in your head. (4 cards each, or 3 when 6 or more play.)' },
-  { t: 'Swap or throw', b: 'On your turn, draw a card. Swap it with one of yours, or throw it away.' },
-  { t: 'Power cards', b: '7 swaps blind, J peeks at a player, Q shuffles a player, K shows you your own cards. You must use them.' },
-  { t: 'Lowest total wins', b: 'When the draw pile runs out, everyone shows their cards. Ace counts as 1. Lowest total wins.' },
-];
-function Tips() {
-  const [i, setI] = useState(0);
+const TIPS: Record<GameKind, { t: string; b: string }[]> = {
+  charpati: [
+    { t: 'Remember your cards', b: 'You see your cards once, then they go face down. Keep them in your head. (4 cards each, or 3 when 6 or more play.)' },
+    { t: 'Swap or throw', b: 'On your turn, draw a card. Swap it with one of yours, or throw it away.' },
+    { t: 'Power cards', b: '7 swaps blind, J peeks at a player, Q shuffles a player, K shows you your own cards. You must use them.' },
+    { t: 'Lowest total wins', b: 'When the draw pile runs out, everyone shows their cards. Ace counts as 1. Lowest total wins.' },
+  ],
+  teenpatti: [
+    { t: 'The winner calls the game', b: `Whoever wins a round picks the next: Normal, Three Jokers, Closest, AK47 or 1947 Love Story, the jokers, and 2 to 5 cards each.` },
+    { t: 'Blind or seen', b: `Everyone pays a ${BOOT}-chip boot. Play blind and a chaal costs the stake; look at your cards and it costs double.` },
+    { t: 'Chaal, raise or pack', b: 'On your turn stay in (chaal), double the stake (raise) or fold (pack). With two left, ask for a show.' },
+    { t: 'Trail beats everything', b: 'Trail, pure sequence, sequence, colour, pair, high card. With 4 or 5 cards your best three count. Jokers are any card.' },
+  ],
+};
+function Tips({ game }: { game: GameKind }) {
+  const tips = TIPS[game];
+  const [at, setAt] = useState(0);
+  const i = at % tips.length;
   return (
     <div className="fl-card fl-tip">
       <div className="in">
-        <div className="row"><span className="kick">HOW TO PLAY</span><span className="cnt">{i + 1} of {TIPS.length}</span></div>
-        <h2>{TIPS[i].t}</h2>
-        <p>{TIPS[i].b}</p>
+        <div className="row"><span className="kick">HOW TO PLAY {GAME_NAME[game].toUpperCase()}</span><span className="cnt">{i + 1} of {tips.length}</span></div>
+        <h2>{tips[i].t}</h2>
+        <p>{tips[i].b}</p>
         <div className="row">
-          <div className="dots" aria-hidden="true">{TIPS.map((_, k) => <span key={k} className={k === i ? 'on' : ''} />)}</div>
+          <div className="dots" aria-hidden="true">{tips.map((_, k) => <span key={k} className={k === i ? 'on' : ''} />)}</div>
           <div className="tnav">
-            <button type="button" className="fl-round" onClick={() => setI((i + TIPS.length - 1) % TIPS.length)} aria-label="Previous tip"><Icon d={I.back} /></button>
-            <button type="button" className="fl-round gold" onClick={() => setI((i + 1) % TIPS.length)} aria-label="Next tip"><Icon d="M9 6l6 6-6 6" /></button>
+            <button type="button" className="fl-round" onClick={() => setAt((i + tips.length - 1) % tips.length)} aria-label="Previous tip"><Icon d={I.back} /></button>
+            <button type="button" className="fl-round gold" onClick={() => setAt((i + 1) % tips.length)} aria-label="Next tip"><Icon d="M9 6l6 6-6 6" /></button>
           </div>
         </div>
       </div>
@@ -213,7 +224,8 @@ function HostFlow({ code, view, send, inviteUrl, onShare, onCopy, wide }: Props)
   const me = view.seats[you];
   const fresh = useFreshArrival(view.seats);
   const n = view.seats.length;
-  const need = Math.max(0, MIN_SEATS - n);
+  const need = Math.max(0, minSeats(view.game) - n);
+  const tp = view.game === 'teenpatti';
 
   if (step === 'invite') {
     return (
@@ -221,7 +233,7 @@ function HostFlow({ code, view, send, inviteUrl, onShare, onCopy, wide }: Props)
         <Top back="/play"><Steps at={0} /></Top>
         <h1 className="fl-h1">Invite your friends</h1>
         <p className="fl-sub">Send the link. They tap it and take a seat.</p>
-        <InviteCard code={code} host={me?.name ?? 'Your'} url={inviteUrl} />
+        <InviteCard code={code} host={me?.name ?? 'Your'} url={inviteUrl} game={view.game} />
         <button type="button" className="btn big fl-cta" onClick={onShare}><Icon d={I.share} size={20} w={2.2} />Send invite link</button>
         <div className="fl-two">
           <button type="button" className="btn ghost" onClick={onCopy}><Icon d={I.copy} />Copy link</button>
@@ -250,7 +262,7 @@ function HostFlow({ code, view, send, inviteUrl, onShare, onCopy, wide }: Props)
             <span className="fl-caps fl-gap">TABLE SIZE</span>
             <Seg label="Table size" value={view.limit} onPick={v => send({ t: 'size', size: v > 5 ? 'big' : 'small' })}
               options={[{ value: 5, top: 'Up to 5', sub: 'Any device' }, { value: 8, top: 'Up to 8', sub: 'Laptops only' }]} />
-            {view.limit > 5 && <p className="fl-hint">Friends need a laptop or desktop to join. With 6 or more players everyone gets 3 cards.</p>}
+            {view.limit > 5 && <p className="fl-hint">Friends need a laptop or desktop to join.{tp ? '' : ' With 6 or more players everyone gets 3 cards.'}</p>}
           </div>
         )}
         <div className="fl-row" style={{ marginTop: 18 }}>
@@ -276,27 +288,31 @@ function HostFlow({ code, view, send, inviteUrl, onShare, onCopy, wide }: Props)
     <Page label="Ready to deal">
       <Top onBack={() => setStep('seats')} right={<CodeChip code={code} compact />}><Steps at={2} /></Top>
       <h1 className="fl-h1">Ready to deal?</h1>
-      <p className="fl-sub">Pick the pace, then deal the cards.</p>
+      <p className="fl-sub">Pick the game and the pace, then deal.</p>
+      <span className="fl-caps fl-gap">GAME</span>
+      <Seg<GameKind> label="Game" value={view.game} onPick={game => send({ t: 'game', game })}
+        options={[{ value: 'charpati', top: 'Charpati', sub: 'Memory, 3+ players' }, { value: 'teenpatti', top: 'Teen Patti', sub: 'Chips, 2+ players' }]} />
       <span className="fl-caps fl-gap">TIME PER TURN</span>
       <Seg label="Time per turn" value={view.timerSec} onPick={sec => send({ t: 'timer', sec })}
         options={PACES.map(x => ({ value: x.sec, top: `${x.sec}s`, sub: x.name }))} />
-      <p className="fl-hint"><Icon d={I.info} size={16} w={2} />Run out of time and the turn is skipped. Miss 3 in a row and a bot plays for you.</p>
+      <p className="fl-hint"><Icon d={I.info} size={16} w={2} />{tp ? 'Run out of time and you pack.' : 'Run out of time and the turn is skipped.'} Miss 3 in a row and a bot plays for you.</p>
       <span className="fl-caps fl-gap">YOUR TABLE</span>
-      <TablePreview seats={view.seats} you={you} />
+      <TablePreview seats={view.seats} you={you} game={view.game} />
       <button type="button" className="btn big fl-cta" onClick={() => send({ t: 'start', fill: need > 0 })}>
         <Icon d={I.cards} size={20} w={2} />{need ? `Add ${need} bot${need > 1 ? 's' : ''} and deal` : 'Deal the cards'}
       </button>
-      <p className="fl-foot">Everyone gets 45 seconds to memorise their cards.</p>
+      <p className="fl-foot">{tp ? `Everyone starts with ${fmt(START_CHIPS)} chips. You call the first round.` : 'Everyone gets 45 seconds to memorise their cards.'}</p>
     </Page>
   );
 }
 
-function InviteCard({ code, host, url }: { code: string; host: string; url: string }) {
+function InviteCard({ code, host, url, game }: { code: string; host: string; url: string; game: GameKind }) {
   return (
     <div className="fl-card">
       <div className="in center">
         <span className="kick"><Diamond />{host.toUpperCase()}’S TABLE<Diamond /></span>
         <span className="code">{code}</span>
+        <span className="fl-game-tag">{GAME_NAME[game]}</span>
         <span className="url">{url.replace(/^https?:\/\//, '')}</span>
       </div>
     </div>
@@ -399,6 +415,7 @@ function GuestJoin({ code, view, defaultName, defaultGem, onSit, onWatch }: Prop
         <div className="in center">
           <span className="kick"><Diamond />YOU’RE INVITED<Diamond /></span>
           <span className="title">{hostName}’s table</span>
+          <span className="fl-game-tag">{GAME_NAME[view.game]}</span>
           <div className="fl-stack">
             <span className="avs">{view.seats.map(s => <Av key={s.id} seat={s} size={32} />)}</span>
             <span>{view.seats.length} of {view.limit} seats taken</span>
@@ -438,7 +455,7 @@ function Waiting({ code, view, onLeave }: Props) {
       </div>
       <section className="fl-panel"><SeatsStrip seats={view.seats} you={view.you} host={view.host} limit={view.limit} /></section>
       <span className="fl-caps fl-gap">WHILE YOU WAIT</span>
-      <Tips />
+      <Tips key={view.game} game={view.game} />
     </Page>
   );
 }
@@ -457,7 +474,7 @@ function Watching({ code, view, onSeat }: Props & { onSeat?: () => void }) {
       {onSeat && <button type="button" className="btn big fl-cta" onClick={onSeat}>Take a seat instead</button>}
       {full && <a className="btn big ghost fl-cta" href="/play">Make your own table</a>}
       <span className="fl-caps fl-gap">WHILE YOU WAIT</span>
-      <Tips />
+      <Tips key={view.game} game={view.game} />
     </Page>
   );
 }

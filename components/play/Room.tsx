@@ -3,16 +3,18 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useRouter } from 'next/navigation';
 import PartySocket from 'partysocket';
-import type { Fx, Gem, Move, View } from '@/shared/engine';
-import { ROOMS_HOST, clearSeatToken, isCode, loadProfile, loadSeatToken, saveProfile, saveSeatToken } from '@/lib/rooms';
+import type { Fx, GameKind, Gem, Move, View } from '@/shared/engine';
+import { GAME_NAME, ROOMS_HOST, clearSeatToken, isCode, loadProfile, loadSeatToken, saveProfile, saveSeatToken } from '@/lib/rooms';
 import { STAGE, layoutKind, type Layout } from './layout';
 import Table from './Table';
+import TpTable from './TpTable';
 import Lobby from './Lobby';
 import HostSheet from './HostSheet';
 
 type ServerMessage = { t: 'view'; view: View; now: number } | { t: 'seat'; token: string } | { t: 'kicked' } | { t: 'error'; msg: string };
-// Arriving from the Play screen: sit straight down (and for practice, add the bots and deal).
-type Auto = { go: 'host' } | { go: 'bots' } | { go: 'solo'; bots: number; sec: number };
+// Arriving from the Play screen: sit straight down (and for practice, add the bots and deal), at
+// the game picked there.
+type Auto = ({ go: 'host' } | { go: 'bots' } | { go: 'solo'; bots: number; sec: number }) & { game?: GameKind };
 
 export default function Room({ code }: { code: string }) {
   const router = useRouter();
@@ -55,10 +57,11 @@ export default function Room({ code }: { code: string }) {
     const p = loadProfile();
     if (p) setProfile(p);
     const q = new URLSearchParams(window.location.search), go = q.get('go');
-    if (p && (go === 'host' || go === 'bots')) setAuto({ go });
-    // Practice: up to 4 bots on a phone, up to 7 on a laptop (a big table).
+    const game: GameKind | undefined = q.get('game') === 'tp' ? 'teenpatti' : undefined;
+    if (p && (go === 'host' || go === 'bots')) setAuto({ go, game });
+    // Practice: up to 4 bots on a phone, up to 7 on a laptop (a big table). Teen Patti works with just one.
     const most = layoutKind(window.innerWidth, window.innerHeight) === 'desktop' ? 7 : 4;
-    if (p && go === 'solo') setAuto({ go: 'solo', bots: Math.min(most, Math.max(2, Number(q.get('bots')) || 2)), sec: Number(q.get('t')) || 30 });
+    if (p && go === 'solo') setAuto({ go: 'solo', bots: Math.min(most, Math.max(game ? 1 : 2, Number(q.get('bots')) || 2)), sec: Number(q.get('t')) || 30, game });
     if (go) window.history.replaceState(null, '', window.location.pathname); // a reload or a shared link shouldn't repeat it
   }, []);
 
@@ -106,6 +109,7 @@ export default function Room({ code }: { code: string }) {
     if (view.you !== null || view.phase !== 'lobby' || !p) { setAuto(null); return; }
     // The room handles messages in order, so these arrive after the join, with this phone as host.
     send({ t: 'join', name: p.name, gem: p.gem, wide: kind === 'desktop' });
+    if (auto.game) send({ t: 'game', game: auto.game });
     if (auto.go === 'bots') { send({ t: 'addBot' }); send({ t: 'addBot' }); }
     if (auto.go === 'solo') {
       if (auto.bots > 4) send({ t: 'size', size: 'big' });
@@ -122,9 +126,10 @@ export default function Room({ code }: { code: string }) {
     catch { showToast(`Share this link: ${inviteUrl}`); }
   }
   async function share() {
-    const text = `Join my Charpati table! Table code ${code}`;
+    const name = GAME_NAME[view?.game ?? 'charpati'];
+    const text = `Join my ${name} table! Table code ${code}`;
     try {
-      if (navigator.share) { await navigator.share({ title: 'Charpati', text, url: inviteUrl }); return; }
+      if (navigator.share) { await navigator.share({ title: name, text, url: inviteUrl }); return; }
       await copy();
     } catch { /* the share sheet was closed */ }
   }
@@ -186,7 +191,9 @@ export default function Room({ code }: { code: string }) {
   return (
     <div className="pl-app">
       <div className={`pl-stage k-${kind}`} style={{ width: s.W, height: s.H, ['--s' as string]: scale } as CSSProperties}>
-        <Table code={code} view={view} send={send} now={clock + skew} fx={fx} kind={kind} onShare={share} onHostPanel={() => setHostOpen(true)} />
+        {view.game === 'teenpatti' && view.tp
+          ? <TpTable code={code} view={view} send={send} now={clock + skew} fx={fx} kind={kind} onShare={share} onHostPanel={() => setHostOpen(true)} />
+          : <Table code={code} view={view} send={send} now={clock + skew} fx={fx} kind={kind} onShare={share} onHostPanel={() => setHostOpen(true)} />}
         {!online && <div className="pl-status" role="status">Reconnecting…</div>}
         {hostOpen && isHost && <HostSheet view={view} send={send} onClose={() => setHostOpen(false)} />}
         {toast && <div className="pl-toast" role="alert">{toast}</div>}

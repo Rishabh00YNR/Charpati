@@ -2,8 +2,9 @@
 
 import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
-import { BOT_NAMES, GEMS, type Gem } from '@/shared/engine';
-import { GEM_COLOR, cleanCode, isCode, loadProfile, newCode, roomInfo, saveProfile, type Profile } from '@/lib/rooms';
+import { BOT_NAMES, GEMS, type GameKind, type Gem } from '@/shared/engine';
+import { START_CHIPS, fmt } from '@/shared/teenpatti';
+import { GEM_COLOR, cleanCode, isCode, loadGame, loadProfile, newCode, roomInfo, saveGame, saveProfile, type Profile } from '@/lib/rooms';
 import { layoutKind } from './layout';
 
 // The Play screen: choose how to play, then one short step. Steps live in the address (#name,
@@ -13,6 +14,11 @@ type After = 'friends' | 'solo' | null;
 
 const GEM_NAME: Record<Gem, string> = { topaz: 'Topaz', ruby: 'Ruby', sapphire: 'Sapphire', emerald: 'Emerald', amethyst: 'Amethyst', turquoise: 'Turquoise', rose: 'Rose', pearl: 'Pearl' };
 const PACES = [{ sec: 60, name: 'Relaxed' }, { sec: 30, name: 'Normal' }, { sec: 15, name: 'Quick' }];
+// The two games a table can play. Teen Patti also works with just two players.
+const GAMES: { id: GameKind; name: string; tag: string; min: number }[] = [
+  { id: 'charpati', name: 'Charpati', tag: 'The four-card memory game', min: 3 },
+  { id: 'teenpatti', name: 'Teen Patti', tag: 'Blind or seen. The winner calls the next game.', min: 2 },
+];
 const stepFromHash = (): Step => {
   const h = typeof window === 'undefined' ? '' : window.location.hash.slice(1);
   return h === 'name' || h === 'solo' || h === 'join' ? h : 'home';
@@ -36,10 +42,20 @@ export default function PlayHome() {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [wide, setWide] = useState(false); // laptops and desktops can play at bigger tables
+  const [game, setGame] = useState<GameKind>('charpati');
+  const info = GAMES.find(x => x.id === game) ?? GAMES[0];
+  const botChoices = Array.from({ length: (wide ? 7 : 4) - info.min + 2 }, (_, i) => info.min - 1 + i);
+  const pickGame = (g: GameKind) => {
+    setGame(g);
+    saveGame(g);
+    const min = (GAMES.find(x => x.id === g) ?? GAMES[0]).min - 1;
+    setBots(b => Math.max(min, b));
+  };
 
   useEffect(() => {
     const p = loadProfile();
     if (p) { setProfile(p); setName(p.name); setGem(p.gem); }
+    setGame(loadGame());
     const sync = () => { setStep(stepFromHash()); setErr(''); window.scrollTo(0, 0); };
     sync();
     const size = () => setWide(layoutKind(window.innerWidth, window.innerHeight) === 'desktop');
@@ -58,8 +74,9 @@ export default function PlayHome() {
   };
   const back = () => (window.history.length > 1 && step !== 'home' ? window.history.back() : go('home'));
 
-  const createTable = () => router.push(`/play/${newCode()}?go=host`);
-  const startSolo = () => router.push(`/play/${newCode()}?go=solo&bots=${bots}&t=${pace}`);
+  const gameParam = game === 'teenpatti' ? '&game=tp' : '';
+  const createTable = () => router.push(`/play/${newCode()}?go=host${gameParam}`);
+  const startSolo = () => router.push(`/play/${newCode()}?go=solo&bots=${bots}&t=${pace}${gameParam}`);
 
   function choose(a: 'friends' | 'solo' | 'join') {
     if (a === 'join') return go('join');
@@ -128,12 +145,12 @@ export default function PlayHome() {
     return (
       <main className="fl-page" aria-label="Practise with bots">
         <div className="fl-top"><button type="button" className="fl-back" onClick={back} aria-label="Back"><Icon d={BACK} /></button></div>
-        <h1 className="fl-h1">Practise with bots</h1>
+        <h1 className="fl-h1">Practise {info.name} with bots</h1>
         <p className="fl-sub">Just you against the computer. No invites, no waiting.</p>
         <span className="fl-caps fl-gap">HOW MANY BOTS?</span>
         <div className="fl-seg" role="radiogroup" aria-label="Number of bots">
-          {(wide ? [2, 3, 4, 5, 6, 7] : [2, 3, 4]).map(b => (
-            <button key={b} type="button" role="radio" aria-checked={bots === b} className={bots === b ? 'on' : ''} onClick={() => setBots(b)}><b>{b}</b><small>bots</small></button>
+          {botChoices.map(b => (
+            <button key={b} type="button" role="radio" aria-checked={bots === b} className={bots === b ? 'on' : ''} onClick={() => setBots(b)}><b>{b}</b><small>{b === 1 ? 'bot' : 'bots'}</small></button>
           ))}
         </div>
         <div className="fl-who">
@@ -141,7 +158,7 @@ export default function PlayHome() {
             <span className="fl-av" style={{ ['--s' as string]: '30px', ['--gem' as string]: GEM_COLOR[profile?.gem ?? 'topaz'] } as CSSProperties}>{(profile?.name[0] ?? 'Y').toUpperCase()}</span>
             {names.map((b, i) => <span key={b} className="fl-av" style={{ ['--s' as string]: '30px', ['--gem' as string]: GEM_COLOR[GEMS.filter(g => g !== (profile?.gem ?? 'topaz'))[i]] } as CSSProperties}>{b[0]}</span>)}
           </span>
-          <span>You, {names.slice(0, -1).join(', ')} and {names[names.length - 1]}</span>
+          <span>You{names.length > 1 ? `, ${names.slice(0, -1).join(', ')}` : ''} and {names[names.length - 1]}</span>
         </div>
         <span className="fl-caps fl-gap">TIME PER TURN</span>
         <div className="fl-seg" role="radiogroup" aria-label="Time per turn">
@@ -151,7 +168,7 @@ export default function PlayHome() {
         </div>
         <p className="fl-hint"><Icon d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 7.5v.5" size={16} w={2} />Bots only know their own cards, just like you.</p>
         <button type="button" className="btn big fl-cta" onClick={startSolo}><Icon d="M4 7.5l7-1.5 2.6 12-7 1.5zM13 5.5l6.5 1.2-2.2 12" />Deal the cards</button>
-        <p className="fl-foot">You get 45 seconds to memorise your cards.</p>
+        <p className="fl-foot">{game === 'teenpatti' ? `Everyone starts with ${fmt(START_CHIPS)} chips. You call the first round.` : 'You get 45 seconds to memorise your cards.'}</p>
       </main>
     );
   }
@@ -177,8 +194,15 @@ export default function PlayHome() {
   return (
     <main className="fl-page" aria-label="Play Charpati">
       <div className="fl-fan" aria-hidden="true"><span /><span /><span /><span /></div>
-      <h1 className="fl-word">Charpati</h1>
-      <p className="fl-tag">The four-card memory game</p>
+      <h1 className="fl-word">{info.name}</h1>
+      <p className="fl-tag">{info.tag}</p>
+      <div className="fl-seg fl-games" role="radiogroup" aria-label="Game">
+        {GAMES.map(x => (
+          <button key={x.id} type="button" role="radio" aria-checked={game === x.id} className={game === x.id ? 'on' : ''} onClick={() => pickGame(x.id)}>
+            <b>{x.name}</b><small>{x.min} to {wide ? 8 : 5} players</small>
+          </button>
+        ))}
+      </div>
       {profile && (
         <div className="fl-me-chip">
           <span className="fl-av" style={{ ['--s' as string]: '32px', ['--gem' as string]: GEM_COLOR[profile.gem] } as CSSProperties}>{profile.name[0]?.toUpperCase()}</span>
@@ -206,7 +230,7 @@ export default function PlayHome() {
       </div>
       <div className="fl-row fl-bottom">
         <a className="fl-link" href="/#play">How to play</a>
-        <span className="fl-small">{wide ? '3 to 8 players' : '3 to 5 players'} · 10 min</span>
+        <span className="fl-small">{info.min} to {wide ? 8 : 5} players{game === 'charpati' ? ' · 10 min' : ''}</span>
       </div>
     </main>
   );

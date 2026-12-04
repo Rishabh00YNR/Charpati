@@ -1,6 +1,13 @@
-// Charpati rules, run by the room server. Plain functions over plain data (no network, no clock of
-// its own), so the same code runs on Cloudflare and in tests. Phones never receive a Game: only
-// viewFor(game, seat), which leaves out every card that player isn't allowed to see.
+// The rules, run by the room server: the room itself (seats, bots, timers, pausing) and both games it
+// can play, Charpati and Teen Patti (whose hands and pots are in teenpatti.ts). Plain functions over
+// plain data (no network, no clock of its own), so the same code runs on Cloudflare and in tests.
+// Phones never receive a Game: only viewFor(game, seat), which leaves out every card that player
+// isn't allowed to see.
+import {
+  BOOT, CARDS, FACE_UP_JOKERS, FIRST_CALL, STAKE_LIMIT, START_CHIPS, TARGET, TP_GAMES, TP_MIN_SEATS,
+  callName, describeHand, fmt, handValue, settle, tpGame, wildRanks, winChance,
+  type JokerPick, type TpCall, type TpGameId,
+} from './teenpatti.ts';
 
 export type Suit = '♠' | '♥' | '♦' | '♣';
 export type Rank = 'A' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '10' | 'J' | 'Q' | 'K';
@@ -13,6 +20,9 @@ export const SUITS: Suit[] = ['♠', '♥', '♦', '♣'];
 export const GEMS: Gem[] = ['topaz', 'ruby', 'sapphire', 'emerald', 'amethyst', 'turquoise', 'rose', 'pearl'];
 export const HAND = 4; // cards each at a table of up to 5
 export const MIN_SEATS = 3;
+// Each room plays one of two games; the host picks it before the deal.
+export type GameKind = 'charpati' | 'teenpatti';
+export const minSeats = (game: GameKind) => (game === 'teenpatti' ? TP_MIN_SEATS : MIN_SEATS);
 // Up to 5 players on any device; a big table seats up to 8 and is for laptops and desktops only.
 export type TableSize = 'small' | 'big';
 export const SEAT_LIMIT: Record<TableSize, number> = { small: 5, big: 8 };
@@ -59,6 +69,7 @@ export type Seat = {
   kicked?: boolean; // removed by the host mid-game: a bot plays out their cards; dropped before the next game
   robot?: boolean; // a bot the host added to fill a seat (never a person); stays for rematches
   wide?: boolean; // joined on a laptop or desktop (a big table needs one); bots count as wide
+  tp?: TpSeat; // Teen Patti: chips and this round's bets
 };
 // Names for bots the host adds. Up to 12 characters, like player names.
 export const BOT_NAMES = ['Alex', 'Sam', 'Max', 'Leo', 'Mia', 'Zoe', 'Kai', 'Ivy'];
@@ -73,10 +84,20 @@ export type Fx =
   | { k: 'throw'; seat: number }
   | { k: 'swap'; a: [number, number]; b: [number, number] }
   | { k: 'shuffle'; seat: number }
-  | { k: 'end' };
+  | { k: 'end' }
+  // Teen Patti
+  | { k: 'boot' } // everyone dealt in puts the boot in the pot
+  | { k: 'bet'; seat: number; amount: number }
+  | { k: 'see'; seat: number }
+  | { k: 'pack'; seat: number }
+  | { k: 'side'; a: number; b: number } // a side show: these two saw each other's cards
+  | { k: 'show' } // hands turned up for everyone
+  | { k: 'win'; seat: number; amount: number };
 
 export type Game = {
   phase: 'lobby' | 'memorize' | 'play' | 'end' | 'closed';
+  game: GameKind;
+  tp: TpState | null; // Teen Patti only, from the deal on
   size: TableSize; // up to 5 seats, or up to 8 on wide screens only
   seats: Seat[];
   deck: Card[];
@@ -90,7 +111,8 @@ export type Game = {
   deadline: number | null; // ms timestamp when the current turn (or memorising) runs out
   botAt: number | null; // when the bot playing the current seat acts next
   idleSince: number | null; // set while nobody is really playing: the game is paused
-  endReason: 'deck' | 'abandoned' | 'host' | null; // why the last game ended
+  // Why the last game ended. Teen Patti: 'chips' = one player has them all, 'bots' = only bots have chips left.
+  endReason: 'deck' | 'abandoned' | 'host' | 'chips' | 'bots' | null;
   lastActivity: number; // when someone last did something (for closing forgotten lobbies and results screens)
   round: number;
   log: LogEntry[];
@@ -120,7 +142,17 @@ export type Move =
   | { t: 'addBot' }
   | { t: 'size'; size: TableSize }
   | { t: 'renameBot'; seat: number; id: string; name: string }
-  | { t: 'endGame' };
+  | { t: 'endGame' }
+  | { t: 'game'; game: GameKind }
+  // Teen Patti
+  | { t: 'call'; game: TpGameId; jokers?: JokerPick; cards?: number; target?: number } // the caller picks this round
+  | { t: 'see' } // look at your cards (any time in a round)
+  | { t: 'chaal' }
+  | { t: 'raise' }
+  | { t: 'pack' }
+  | { t: 'show' }
+  | { t: 'sideshow' }
+  | { t: 'reply'; accept: boolean }; // to a side show you were asked for
 
 export type Rng = () => number; // [0, 1)
 
@@ -135,7 +167,7 @@ const randomId = (rng: Rng, n = 24) => Array.from({ length: n }, () => 'abcdefgh
 
 export function newGame(): Game {
   return {
-    phase: 'lobby', size: 'small', seats: [], deck: [], discard: [], starter: 0, cur: 0, step: 'draw', drawn: null, peek: null,
+    phase: 'lobby', game: 'charpati', tp: null, size: 'small', seats: [], deck: [], discard: [], starter: 0, cur: 0, step: 'draw', drawn: null, peek: null,
     timerSec: TIMER.default, deadline: null, botAt: null, idleSince: null, endReason: null, lastActivity: 0, round: 0, log: [], fx: [],
   };
 }
@@ -166,7 +198,9 @@ function updateIdle(g: Game, now: number) {
     // Someone is back: carry on with fresh time on the clock.
     g.idleSince = null;
     log(g, 'Someone is back. The game carries on.');
-    if (g.phase === 'play') {
+    if (g.game === 'teenpatti' && g.tp) {
+      tpClock(g, now);
+    } else if (g.phase === 'play') {
       g.deadline = now + g.timerSec * 1000;
       g.botAt = g.seats[g.cur].bot ? now + botWait(g) : null;
     } else {
@@ -184,6 +218,7 @@ export function setConnected(g: Game, seat: number, connected: boolean, now: num
 }
 
 function endAbandoned(g: Game, now: number) {
+  tpRefund(g);
   g.phase = 'end';
   g.endReason = 'abandoned';
   g.lastActivity = now;
@@ -355,6 +390,12 @@ function applyMove(g: Game, seat: number, m: Move, now: number, rng: Rng): strin
       them.ready = true;
       them.connected = false;
       them.token = randomId(rng);
+      if (g.game === 'teenpatti') {
+        // Teen Patti: their cards are packed and they sit out the rest of the game.
+        log(g, `${them.name} was removed by the host and sits out the rest of this game.`);
+        tpRemoved(g, t, now);
+        return null;
+      }
       log(g, `${them.name} was removed by the host. A bot plays their cards for the rest of this game.`);
       if (g.phase === 'play' && g.cur === t) g.botAt = now + botWait(g);
       maybeStartPlay(g, now);
@@ -391,6 +432,10 @@ function applyMove(g: Game, seat: number, m: Move, now: number, rng: Rng): strin
     case 'endGame':
       if (!host) return 'Only the host can end the game.';
       if (g.phase !== 'memorize' && g.phase !== 'play') return 'There’s no game running.';
+      if (g.game === 'teenpatti') {
+        tpEnd(g, 'host', now);
+        return null;
+      }
       if (g.drawn) g.discard.push(g.drawn);
       g.phase = 'end';
       g.endReason = 'host';
@@ -406,26 +451,43 @@ function applyMove(g: Game, seat: number, m: Move, now: number, rng: Rng): strin
         log(g, `${me.name} ended the game. ${won.join(' and ')} ${won.length > 1 ? 'tie' : 'wins'} with ${best}.`, seat);
       }
       return null;
-    case 'start':
+    case 'game':
+      if (!host) return 'Only the host can pick the game.';
+      if (g.phase !== 'lobby') return 'The game is picked before the deal.';
+      if (m.game !== 'charpati' && m.game !== 'teenpatti') return 'Unknown game.';
+      g.game = m.game;
+      return null;
+    case 'start': {
       if (!host) return 'Only the host can start the game.';
       if (g.phase !== 'lobby') return 'The game has already started.';
-      if (m.fill) while (g.seats.length < MIN_SEATS) seatBot(g, rng);
-      if (g.seats.length < MIN_SEATS) return `You need at least ${MIN_SEATS} players.`;
+      const min = minSeats(g.game);
+      if (m.fill) while (g.seats.length < min) seatBot(g, rng);
+      if (g.seats.length < min) return `You need at least ${min} players.`;
+      if (g.game === 'teenpatti') {
+        tpStart(g, now);
+        return null;
+      }
       g.starter = 0;
       deal(g, now, rng);
       return null;
+    }
     case 'rematch':
       if (!host) return 'Only the host can start a new game.';
       if (g.phase !== 'end') return 'Finish this game first.';
       // Players the host removed don't come back for the next game.
       g.seats = g.seats.filter(s => !s.kicked);
-      if (g.seats.length < MIN_SEATS) {
+      if (g.seats.length < minSeats(g.game)) {
         g.phase = 'lobby';
         g.endReason = null;
         g.deck = [];
         g.discard = [];
-        for (const s of g.seats) { s.cards = []; s.ready = !!s.robot; s.bot = !!s.robot; s.misses = 0; }
+        g.tp = null;
+        for (const s of g.seats) { s.cards = []; s.ready = !!s.robot; s.bot = !!s.robot; s.misses = 0; delete s.tp; }
         log(g, `Not enough players for a new game. Invite more friends, then start.`);
+        return null;
+      }
+      if (g.game === 'teenpatti') {
+        tpStart(g, now);
         return null;
       }
       g.starter = (g.starter + 1) % g.seats.length;
@@ -437,7 +499,10 @@ function applyMove(g: Game, seat: number, m: Move, now: number, rng: Rng): strin
       me.bot = false;
       me.misses = 0;
       log(g, `${me.name} is back and playing again.`, seat);
-      if (g.phase === 'play' && g.cur === seat) { g.botAt = null; g.deadline = now + g.timerSec * 1000; }
+      if (g.phase === 'play' && (g.game === 'teenpatti' ? g.tp !== null && tpActor(g) === seat : g.cur === seat)) {
+        g.botAt = null;
+        g.deadline = now + g.timerSec * 1000;
+      }
       return null;
     case 'arrange': {
       if (g.phase !== 'memorize' || me.ready) return 'You can only rearrange while memorising.';
@@ -454,6 +519,7 @@ function applyMove(g: Game, seat: number, m: Move, now: number, rng: Rng): strin
   }
 
   // Everything below is a turn move.
+  if (g.game === 'teenpatti') return tpMove(g, seat, m, now, rng);
   if (g.phase !== 'play') return 'The game isn’t being played right now.';
   if (g.cur !== seat) return 'It isn’t your turn.';
   if (me.bot) return 'A bot is playing your seat. Take it back first.';
@@ -568,6 +634,7 @@ export function tick(g: Game, now: number, rng: Rng): boolean {
     return true;
   }
   if (g.phase !== 'play') return false;
+  if (g.game === 'teenpatti') return g.tp ? tpTick(g, now, rng) : false;
   const me = g.seats[g.cur];
   if (me.bot) {
     if (g.botAt === null || now < g.botAt) return false;
@@ -633,6 +700,508 @@ function botAct(g: Game, now: number, rng: Rng) {
   }
 }
 
+// ---- Teen Patti ----------------------------------------------------------------------------
+// A game is many rounds, and chips carry over from one to the next. Each round the caller (the host
+// first, then the last round's winner) picks the game, the jokers and the cards; everyone pays the
+// boot; then players bet in turn until one is left, the last two go to a show, or nobody left can bet.
+export type TpSeat = {
+  chips: number;
+  inHand: boolean; // dealt into this round
+  seen: boolean; // has looked at their cards
+  packed: boolean;
+  allIn: boolean; // ran out of chips this round: stays in to the end but can't bet
+  put: number; // chips in this round's pot (back to 0 once the pot is paid out)
+  bets: number; // turns played this round
+  knows: number[]; // seats whose cards they saw in a side show
+  shown: boolean; // cards turned up for everyone at the end of the round
+  won: number; // chips won when the round ended
+};
+export type TpStage = 'call' | 'bet' | 'side' | 'result';
+export type TpState = {
+  stage: TpStage;
+  caller: number; // calls (or called) this round; betting starts with the player after them
+  call: TpCall; // this round's call, or the last one while the next is being called
+  table: Card[]; // Three Jokers: the cards turned face up
+  wild: Rank[]; // this round's joker ranks
+  stake: number; // what a blind player pays to stay in; seen players pay double
+  side: { from: number; to: number } | null; // a side show waiting for an answer
+  last: { winners: number[]; how: 'pack' | 'show' | 'allin' } | null; // how the last round ended
+};
+export const RESULT_MS = 4500; // a round's result stays up this long before the next call
+export const SHOW_MS = 7000; // longer when hands were turned up, so everyone can read them
+const TP_BOT_MS = { min: 1600, max: 3000 };
+
+const tpFresh = (chips: number): TpSeat => ({ chips, inHand: false, seen: false, packed: false, allIn: false, put: 0, bets: 0, knows: [], shown: false, won: 0 });
+// Still in the game: not removed by the host, and has chips.
+const tpCanPlay = (s: Seat) => !s.kicked && (s.tp?.chips ?? 0) > 0;
+const tpLive = (g: Game) => g.seats.flatMap((s, i) => (s.tp?.inHand && !s.tp.packed ? [i] : []));
+const tpBetting = (g: Game) => tpLive(g).filter(i => !g.seats[i].tp!.allIn);
+const tpPot = (g: Game) => g.seats.reduce((a, s) => a + (s.tp?.put ?? 0), 0);
+const tpBotWait = (g: Game) => TP_BOT_MS.min + ((g.round * 7 + Math.max(0, g.cur) * 3 + tpPot(g)) % 5) * ((TP_BOT_MS.max - TP_BOT_MS.min) / 4);
+// Whose answer the room is waiting for (g.cur): the caller, the player whose turn it is, or the player
+// asked for a side show. Nobody while a round's result is showing.
+export const tpActor = (g: Game): number | null => (!g.tp || g.phase !== 'play' || g.tp.stage === 'result' ? null : g.cur);
+export const tpLeaders = (g: Game) => {
+  const best = Math.max(0, ...g.seats.filter(s => !s.kicked).map(s => s.tp?.chips ?? 0));
+  return g.seats.flatMap((s, i) => (!s.kicked && (s.tp?.chips ?? 0) === best ? [i] : []));
+};
+
+// Start the clock for whatever the room is waiting for. A bot's seat gets no turn timer, only its moment to think.
+function tpClock(g: Game, now: number) {
+  const tp = g.tp!;
+  g.botAt = null;
+  g.deadline = null;
+  if (tp.stage === 'result') g.deadline = now + (tp.last?.how === 'pack' ? RESULT_MS : SHOW_MS);
+  else if (g.seats[g.cur]?.bot) g.botAt = now + tpBotWait(g);
+  else g.deadline = now + g.timerSec * 1000;
+}
+
+function tpStart(g: Game, now: number) {
+  for (const s of g.seats) {
+    s.tp = tpFresh(START_CHIPS);
+    s.cards = [];
+    s.ready = true;
+    s.misses = 0;
+  }
+  g.phase = 'play';
+  g.round = 0;
+  g.deck = [];
+  g.discard = [];
+  g.drawn = null;
+  g.peek = null;
+  g.idleSince = null;
+  g.endReason = null;
+  g.tp = { stage: 'call', caller: 0, call: { ...FIRST_CALL }, table: [], wild: [], stake: BOOT, side: null, last: null };
+  log(g, `Teen Patti: everyone starts with ${fmt(START_CHIPS)} chips, and the boot is ${BOOT}.`);
+  tpAskCall(g, Math.max(0, hostIndex(g)), now);
+}
+
+// `seat` calls the next round, or the first player after them who still has chips.
+function tpAskCall(g: Game, seat: number, now: number) {
+  const tp = g.tp!, n = g.seats.length;
+  let c = seat;
+  for (let k = 0; k < n && !tpCanPlay(g.seats[c]); k++) c = (c + 1) % n;
+  tp.stage = 'call';
+  tp.caller = c;
+  tp.side = null;
+  g.cur = c;
+  tpClock(g, now);
+  log(g, `${g.seats[c].name} calls the ${g.round ? 'next' : 'first'} round.`, c);
+}
+
+function tpDeal(g: Game, call: TpCall, now: number, rng: Rng) {
+  const tp = g.tp!, n = g.seats.length;
+  const deck: Card[] = [];
+  for (const s of SUITS) for (const r of RANKS) deck.push({ r, s });
+  shuffleInPlace(deck, rng);
+  // Three Jokers: cards go face up until three different ranks show.
+  const table: Card[] = [];
+  if (tpGame(call.game).jokers === 'faceup') while (new Set(table.map(c => c.r)).size < FACE_UP_JOKERS) table.push(deck.pop()!);
+  for (const s of g.seats) {
+    s.tp = { ...tpFresh(s.tp?.chips ?? 0), inHand: tpCanPlay(s) };
+    s.cards = [];
+  }
+  // One card at a time round the table, starting after the caller.
+  for (let k = 0; k < call.cards; k++) {
+    for (let j = 1; j <= n; j++) {
+      const s = g.seats[(tp.caller + j) % n];
+      if (s.tp!.inHand) s.cards.push(deck.pop()!);
+    }
+  }
+  g.deck = deck;
+  tp.call = call;
+  tp.table = table;
+  tp.wild = wildRanks(call, table);
+  tp.stake = BOOT;
+  tp.side = null;
+  tp.last = null;
+  g.round++;
+  g.fx.push({ k: 'deal' });
+  g.seats.forEach((s, i) => { if (s.tp!.inHand) tpPay(g, i, Math.min(BOOT, s.tp!.chips), false); });
+  g.fx.push({ k: 'boot' });
+  const jokers = tp.wild.length ? ` Jokers: ${tp.wild.join(' ')}.` : '';
+  log(g, `Round ${g.round}: ${callName(call)}.${jokers} Everyone pays the boot.`, tp.caller);
+  tpNext(g, tp.caller, now);
+}
+
+function tpPay(g: Game, i: number, amount: number, bet = true) {
+  const t = g.seats[i].tp!;
+  t.chips -= amount;
+  t.put += amount;
+  if (t.chips <= 0) {
+    t.chips = 0;
+    t.allIn = true;
+  }
+  if (bet) {
+    t.bets++;
+    g.fx.push({ k: 'bet', seat: i, amount });
+  }
+}
+
+// After a move: end the round if it's over, otherwise pass the turn to the next player still betting.
+function tpNext(g: Game, from: number, now: number) {
+  const tp = g.tp!, live = tpLive(g), betting = tpBetting(g);
+  if (live.length <= 1) return tpSettle(g, live, 'pack', now);
+  if (betting.length <= 1) return tpSettle(g, live, 'allin', now); // nobody left to bet against
+  let i = from;
+  do { i = (i + 1) % g.seats.length; } while (!betting.includes(i));
+  tp.stage = 'bet';
+  g.cur = i;
+  tpClock(g, now);
+}
+
+// The round is over: turn up the hands still in (unless everyone else packed) and pay out the pot.
+function tpSettle(g: Game, live: number[], how: 'pack' | 'show' | 'allin', now: number) {
+  const tp = g.tp!, n = g.seats.length;
+  const order = Array.from({ length: n }, (_, k) => (tp.caller + 1 + k) % n);
+  const isLive = g.seats.map((_, i) => live.includes(i));
+  const value = g.seats.map((s, i) => (isLive[i] && how !== 'pack' ? handValue(s.cards, tp.call, tp.wild) : 0));
+  const won = settle(g.seats.map(s => s.tp?.put ?? 0), isLive, g.seats.map(s => !!s.tp?.allIn), value, order);
+  if (how !== 'pack') {
+    for (const i of live) g.seats[i].tp!.shown = true;
+    g.fx.push({ k: 'show' });
+  }
+  g.seats.forEach((s, i) => {
+    if (!s.tp) return;
+    s.tp.won = won[i];
+    s.tp.chips += won[i];
+    s.tp.put = 0;
+    if (won[i]) g.fx.push({ k: 'win', seat: i, amount: won[i] });
+  });
+  const best = Math.max(...live.map(i => value[i]));
+  const winners = order.filter(i => isLive[i] && value[i] === best);
+  tp.last = { winners, how };
+  tp.stage = 'result';
+  tp.side = null;
+  g.cur = -1;
+  tpClock(g, now);
+  const names = winners.map(i => g.seats[i].name).join(' and ');
+  if (how === 'pack') log(g, `${names} wins ${fmt(won[winners[0]])}: everyone else packed.`, winners[0]);
+  else log(g, `${names} ${winners.length > 1 ? 'split the pot' : `wins ${fmt(won[winners[0]])}`} with ${describeHand(g.seats[winners[0]].cards, tp.call, tp.wild)}.`, winners[0]);
+}
+
+function tpAfterResult(g: Game, now: number) {
+  const left = g.seats.filter(tpCanPlay);
+  if (left.length <= 1) return tpEnd(g, 'chips', now);
+  // Nobody with chips is played by a person any more: don't make everyone watch bots play each other.
+  if (left.every(s => s.bot)) return tpEnd(g, 'bots', now);
+  const tp = g.tp!;
+  tpAskCall(g, tp.last?.winners[0] ?? tp.caller, now);
+}
+
+// Chips in a round that never finished go back to whoever put them in.
+function tpRefund(g: Game) {
+  for (const s of g.seats) {
+    if (!s.tp) continue;
+    s.tp.chips += s.tp.put;
+    s.tp.put = 0;
+  }
+}
+
+function tpEnd(g: Game, why: 'chips' | 'bots' | 'host', now: number) {
+  tpRefund(g);
+  g.phase = 'end';
+  g.endReason = why;
+  g.lastActivity = now;
+  g.deadline = null;
+  g.botAt = null;
+  g.idleSince = null;
+  g.cur = -1;
+  if (g.tp) g.tp.side = null;
+  g.fx.push({ k: 'end' });
+  const top = tpLeaders(g), names = top.map(i => g.seats[i].name).join(' and ');
+  const most = `${names} ${top.length > 1 ? 'tie' : 'wins'} with ${fmt(g.seats[top[0]]?.tp?.chips ?? 0)} chips.`;
+  if (why === 'chips') log(g, `${names} wins the game: nobody else has chips left.`, top[0] ?? null);
+  else if (why === 'bots') log(g, `Only bots have chips left, so the game ends. ${most}`);
+  else log(g, `The host ended the game. ${most}`);
+}
+
+// The host removed a player mid-game: their cards are packed and they sit out from now on.
+function tpRemoved(g: Game, i: number, now: number) {
+  const tp = g.tp;
+  if (!tp || g.phase !== 'play') return;
+  if (tp.stage === 'call') {
+    if (g.seats.filter(tpCanPlay).length <= 1) return tpEnd(g, 'chips', now);
+    if (tp.caller === i) tpAskCall(g, (i + 1) % g.seats.length, now);
+    return;
+  }
+  const st = g.seats[i].tp;
+  if (tp.stage === 'result' || !st?.inHand || st.packed) return;
+  st.packed = true;
+  g.fx.push({ k: 'pack', seat: i });
+  if (tp.stage === 'side' && tp.side && (tp.side.from === i || tp.side.to === i)) {
+    const from = tp.side.from;
+    tp.side = null;
+    return tpNext(g, from, now);
+  }
+  if (g.cur === i) return tpNext(g, i, now);
+  const live = tpLive(g);
+  if (live.length <= 1) tpSettle(g, live, 'pack', now);
+  else if (tpBetting(g).length <= 1) tpSettle(g, live, 'allin', now);
+}
+
+function tpCleanCall(g: Game, m: Extract<Move, { t: 'call' }>): TpCall | string {
+  const game = TP_GAMES.find(x => x.id === m.game);
+  if (!game) return 'Pick a game.';
+  const players = Math.max(1, g.seats.filter(tpCanPlay).length);
+  const most = Math.min(CARDS.max, Math.floor(43 / players)); // 9 cards stay back for turning up jokers
+  const cards = Math.round(Number(m.cards ?? CARDS.default));
+  if (!(cards >= CARDS.min && cards <= most)) return `Pick ${CARDS.min} to ${most} cards each.`;
+  const target = Math.round(Number(m.target ?? TARGET.default));
+  if (game.id === 'closest' && !(target >= TARGET.min && target <= TARGET.max)) return `Pick a target from ${TARGET.min} to ${TARGET.max}.`;
+  const jokers: JokerPick = game.jokers === 'pick' && (m.jokers === 'even' || m.jokers === 'odd') ? m.jokers : 'none';
+  return { game: game.id, jokers, cards, target: game.id === 'closest' ? target : TARGET.default };
+}
+
+function tpMove(g: Game, seat: number, m: Move, now: number, rng: Rng): string | null {
+  const tp = g.tp, me = g.seats[seat], st = me.tp;
+  if (!tp || g.phase !== 'play' || !st) return 'The game isn’t being played right now.';
+  if (m.t === 'see') {
+    // Any time in a round, even when it isn't your turn.
+    if (tp.stage !== 'bet' && tp.stage !== 'side') return 'Wait for the cards to be dealt.';
+    if (!st.inHand || st.packed) return 'You’re not in this round.';
+    if (!st.seen) {
+      st.seen = true;
+      g.fx.push({ k: 'see', seat });
+      log(g, `${me.name} looked at their cards.`, seat);
+    }
+    return null;
+  }
+  if (me.bot) return 'A bot is playing your seat. Take it back first.';
+  if (m.t === 'call') {
+    if (tp.stage !== 'call') return 'This round has already been called.';
+    if (tp.caller !== seat) return `${g.seats[tp.caller].name} is calling this round.`;
+    const call = tpCleanCall(g, m);
+    if (typeof call === 'string') return call;
+    me.misses = 0;
+    tpDeal(g, call, now, rng);
+    return null;
+  }
+  if (m.t === 'reply') {
+    if (tp.stage !== 'side' || tp.side?.to !== seat) return 'Nobody asked you for a side show.';
+    me.misses = 0;
+    tpReply(g, m.accept === true, now);
+    return null;
+  }
+  if (tp.stage !== 'bet') return tp.stage === 'call' ? 'Wait for this round to be called.' : 'Wait for your turn.';
+  if (g.cur !== seat) return 'It isn’t your turn.';
+  const err = tpBet(g, m, now);
+  if (err === null) me.misses = 0;
+  return err;
+}
+
+// A betting move by the player whose turn it is.
+function tpBet(g: Game, m: Move, now: number): string | null {
+  const tp = g.tp!, i = g.cur, me = g.seats[i], st = me.tp!;
+  const chaal = tp.stake * (st.seen ? 2 : 1), blind = st.seen ? '' : ' blind';
+  switch (m.t) {
+    case 'pack':
+      st.packed = true;
+      g.fx.push({ k: 'pack', seat: i });
+      log(g, `${me.name} packed.`, i);
+      tpNext(g, i, now);
+      return null;
+    case 'chaal': {
+      const pay = Math.min(chaal, st.chips);
+      tpPay(g, i, pay);
+      log(g, pay < chaal ? `${me.name} is all in with ${fmt(pay)}.` : `${me.name} played chaal${blind}: ${fmt(pay)}.`, i);
+      tpNext(g, i, now);
+      return null;
+    }
+    case 'raise':
+      if (tp.stake * 2 > STAKE_LIMIT) return `The chaal is at its limit (${fmt(STAKE_LIMIT)} blind, ${fmt(STAKE_LIMIT * 2)} seen). You can still chaal.`;
+      if (st.chips < chaal * 2) return `You need ${fmt(chaal * 2)} chips to raise.`;
+      tp.stake *= 2;
+      tpPay(g, i, chaal * 2);
+      log(g, `${me.name} raised${blind} to ${fmt(chaal * 2)}.`, i);
+      tpNext(g, i, now);
+      return null;
+    case 'show': {
+      const live = tpLive(g);
+      if (live.length !== 2) return 'You can ask for a show when only two players are left.';
+      const pay = Math.min(chaal, st.chips);
+      tpPay(g, i, pay);
+      log(g, `${me.name} paid ${fmt(pay)} for a show.`, i);
+      tpSettle(g, live, 'show', now);
+      return null;
+    }
+    case 'sideshow': {
+      const to = tpSideTarget(g, i);
+      if (typeof to === 'string') return to;
+      if (st.chips < chaal) return `You need ${fmt(chaal)} chips for a side show.`;
+      tpPay(g, i, chaal);
+      tp.side = { from: i, to };
+      tp.stage = 'side';
+      g.cur = to;
+      tpClock(g, now);
+      log(g, `${me.name} paid ${fmt(chaal)} and asked ${g.seats[to].name} for a side show.`, i);
+      return null;
+    }
+  }
+  return 'Unknown move.';
+}
+
+// A side show goes to the player still betting just before you, and you must both have seen your cards.
+function tpSideTarget(g: Game, i: number): number | string {
+  if (!g.seats[i].tp!.seen) return 'Look at your cards first: only seen players can ask for a side show.';
+  if (tpLive(g).length < 3) return 'With two players left, ask for a show instead.';
+  const betting = tpBetting(g), n = g.seats.length;
+  let j = i;
+  do { j = (j - 1 + n) % n; } while (!betting.includes(j));
+  if (j === i) return 'There’s nobody to ask.';
+  if (!g.seats[j].tp!.seen) return `${g.seats[j].name} is blind. You can only ask a seen player for a side show.`;
+  return j;
+}
+
+function tpReply(g: Game, accept: boolean, now: number, timedOut = false) {
+  const tp = g.tp!, { from, to } = tp.side!;
+  const a = g.seats[from], b = g.seats[to];
+  tp.side = null;
+  if (accept) {
+    // Only these two see each other's cards. The lower hand packs; on equal hands, the one who asked.
+    a.tp!.knows.push(to);
+    b.tp!.knows.push(from);
+    const lose = handValue(b.cards, tp.call, tp.wild) >= handValue(a.cards, tp.call, tp.wild) ? from : to;
+    g.seats[lose].tp!.packed = true;
+    g.fx.push({ k: 'side', a: from, b: to }, { k: 'pack', seat: lose });
+    log(g, `${b.name} accepted the side show. ${g.seats[lose].name} had the lower hand and packed.`, to);
+  } else {
+    log(g, timedOut ? `${b.name} didn't answer, so there's no side show.` : `${b.name} refused the side show.`, to);
+  }
+  tpNext(g, from, now);
+}
+
+function tpTick(g: Game, now: number, rng: Rng): boolean {
+  const tp = g.tp!;
+  if (tp.stage === 'result') {
+    if (g.deadline === null || now < g.deadline) return false;
+    tpAfterResult(g, now);
+    return true;
+  }
+  const a = g.cur, me = g.seats[a];
+  if (!me) return false;
+  if (me.bot) {
+    if (g.botAt === null) { tpClock(g, now); return true; } // became a bot mid-wait
+    if (now < g.botAt) return false;
+    tpBot(g, a, now, rng);
+    return true;
+  }
+  if (g.deadline === null || now < g.deadline) return false;
+  // Out of time. A bot takes over after too many misses (set first, so it plays the seat's next move).
+  const takeover = ++me.misses >= MISSES_FOR_BOT;
+  if (takeover) me.bot = true;
+  if (tp.stage === 'call') {
+    log(g, `${me.name} ran out of time, so the last call stands.`, a);
+    tpDeal(g, tp.call, now, rng);
+  } else if (tp.stage === 'side') {
+    tpReply(g, false, now, true);
+  } else {
+    me.tp!.packed = true;
+    g.fx.push({ k: 'pack', seat: a });
+    log(g, `${me.name} ran out of time and packed.`, a);
+    tpNext(g, a, now);
+  }
+  if (takeover) log(g, `${me.name} missed ${MISSES_FOR_BOT} turns in a row, so a bot is playing for them.`, a);
+  updateIdle(g, now); // that may have been the last person still playing
+  return true;
+}
+
+// A simple, fair bot: it knows only its own cards and what's face up, and judges its chances by dealing
+// the other players random hands from the cards it can't see.
+function tpBot(g: Game, a: number, now: number, rng: Rng) {
+  const tp = g.tp!, me = g.seats[a], st = me.tp!;
+  if (tp.stage === 'call') return tpDeal(g, tpBotCall(g, rng), now, rng);
+  const others = tpLive(g).length - 1;
+  const chance = () => winChance(me.cards, tp.call, tp.wild, tp.table, others, rng);
+  if (tp.stage === 'side') return tpReply(g, chance() >= 0.5, now);
+  // Blind for a turn or two while the stake is low, then look.
+  if (!st.seen && (st.bets >= 1 + (a % 2) || tp.stake > 4 * BOOT)) {
+    st.seen = true;
+    g.fx.push({ k: 'see', seat: a });
+    log(g, `${me.name} looked at their cards.`, a);
+  }
+  // A move that isn't allowed right now (say, a raise at the limit) becomes a chaal.
+  const bet = (m: Move) => { if (tpBet(g, m, now) !== null) tpBet(g, { t: 'chaal' }, now); };
+  if (!st.seen) return bet(rng() < 0.1 && tp.stake <= 2 * BOOT ? { t: 'raise' } : { t: 'chaal' });
+  const p = chance(), chaal = tp.stake * 2, pot = tpPot(g);
+  const dear = chaal * 4 > st.chips; // staying in costs a big part of what it has left
+  if (others === 1 && p >= 0.55) return bet({ t: 'show' });
+  if (p >= 0.85 && rng() < 0.6) return bet({ t: 'raise' });
+  if ((p < 0.3 && p * (pot + chaal) < chaal) || (dear && p < 0.5)) return bet({ t: 'pack' });
+  if (others >= 2 && p < 0.5 && rng() < 0.3) return bet({ t: 'sideshow' });
+  if (others === 1 && p >= 0.45 && rng() < 0.5) return bet({ t: 'show' });
+  bet({ t: 'chaal' });
+}
+
+function tpBotCall(g: Game, rng: Rng): TpCall {
+  const game = TP_GAMES[Math.floor(rng() * TP_GAMES.length)];
+  const picks: JokerPick[] = ['none', 'none', 'even', 'odd'];
+  const players = Math.max(1, g.seats.filter(tpCanPlay).length);
+  const cards = Math.min(rng() < 0.6 ? CARDS.default : CARDS.min + Math.floor(rng() * (CARDS.max - CARDS.min + 1)), Math.floor(43 / players));
+  const targets = [21, 45, 99, 123, 555, 999].filter(t => t < 10 ** cards);
+  return {
+    game: game.id,
+    jokers: game.jokers === 'pick' ? picks[Math.floor(rng() * picks.length)] : 'none',
+    cards,
+    target: game.id === 'closest' ? targets[Math.floor(rng() * targets.length)] : TARGET.default,
+  };
+}
+
+// What a phone sees of a Teen Patti game. Cards are face up only to whoever may see them: your own once
+// you've looked, the other side of a side show you were in, and everyone's at a show.
+export type TpSeatView = {
+  chips: number; put: number; inHand: boolean; seen: boolean; packed: boolean; allIn: boolean; won: number;
+  out: boolean; // removed, or out of chips
+  hand: string | null; // the hand's name, when you can see the cards
+};
+// Your options when it's your turn to bet, with what each costs.
+export type TpYou = { chaal: number; allIn: boolean; raise: number | null; show: number | null; side: number | null; sideTo: number | null };
+export type TpView = {
+  stage: TpStage; caller: number; call: TpCall; table: Card[]; wild: Rank[];
+  stake: number; pot: number; boot: number;
+  side: TpState['side']; last: TpState['last'];
+  seats: TpSeatView[];
+  you: TpYou | null;
+};
+
+function tpCanSee(g: Game, viewer: number | null, i: number) {
+  const t = g.seats[i].tp;
+  if (!t?.inHand) return false;
+  if (t.shown) return true;
+  if (viewer === null) return false;
+  return viewer === i ? t.seen : !!g.seats[viewer]?.tp?.knows.includes(i);
+}
+
+function tpView(g: Game, you: number | null): TpView {
+  const tp = g.tp!;
+  const seats = g.seats.map((s, i): TpSeatView => {
+    const t = s.tp ?? tpFresh(0);
+    return {
+      chips: t.chips, put: t.put, inHand: t.inHand, seen: t.seen, packed: t.packed, allIn: t.allIn, won: t.won,
+      out: !!s.kicked || (t.chips === 0 && t.put === 0),
+      hand: tpCanSee(g, you, i) && s.cards.length ? describeHand(s.cards, tp.call, tp.wild) : null,
+    };
+  });
+  let mine: TpYou | null = null;
+  if (you !== null && g.phase === 'play' && tp.stage === 'bet' && g.cur === you && !g.seats[you].bot) {
+    const t = g.seats[you].tp!, chaal = tp.stake * (t.seen ? 2 : 1), side = tpSideTarget(g, you);
+    mine = {
+      chaal: Math.min(chaal, t.chips),
+      allIn: t.chips <= chaal,
+      raise: t.chips >= chaal * 2 && tp.stake * 2 <= STAKE_LIMIT ? chaal * 2 : null,
+      show: tpLive(g).length === 2 ? Math.min(chaal, t.chips) : null,
+      side: typeof side === 'number' && t.chips >= chaal ? chaal : null,
+      sideTo: typeof side === 'number' ? side : null,
+    };
+  }
+  return {
+    stage: tp.stage, caller: tp.caller, call: { ...tp.call }, table: tp.table.map(c => ({ ...c })), wild: tp.wild.slice(),
+    stake: tp.stake, pot: tpPot(g), boot: BOOT,
+    side: tp.side ? { ...tp.side } : null, last: tp.last ? { ...tp.last, winners: tp.last.winners.slice() } : null,
+    seats, you: mine,
+  };
+}
+
 // ---- What one phone is allowed to see -----------------------------------------------------
 export type SeatView = {
   id: string; name: string; gem: Gem; connected: boolean; bot: boolean; ready: boolean;
@@ -644,6 +1213,8 @@ export type SeatView = {
 };
 export type View = {
   phase: Game['phase'];
+  game: GameKind;
+  tp: TpView | null; // Teen Patti only, from the deal on
   you: number | null; // your seat, or null when watching
   host: number;
   size: TableSize;
@@ -667,20 +1238,22 @@ export type View = {
 };
 
 export function viewFor(g: Game, you: number | null): View {
-  const end = g.phase === 'end';
-  const best = end ? Math.min(...g.seats.map(s => total(s.cards))) : 0;
+  const end = g.phase === 'end', tp = g.game === 'teenpatti';
+  const best = end && !tp ? Math.min(...g.seats.map(s => total(s.cards))) : 0;
   const seats: SeatView[] = g.seats.map((s, i) => {
     const mineWhileMemorising = g.phase === 'memorize' && you === i && !s.ready;
     const peeking = g.phase === 'play' && g.peek !== null && you === g.cur && g.peek.target === i;
-    const show = end || mineWhileMemorising || peeking;
+    const show = tp ? tpCanSee(g, you, i) : end || mineWhileMemorising || peeking;
     return {
       id: s.id, name: s.name, gem: s.gem, connected: s.connected, bot: s.bot, ready: s.ready, kicked: !!s.kicked, robot: !!s.robot, wide: !!s.wide,
       cards: s.cards.map(c => (show ? { ...c } : null)),
-      total: end ? total(s.cards) : null,
+      total: end && !tp ? total(s.cards) : null,
     };
   });
+  const charpatiWinners = () => g.seats.map((s, i) => (total(s.cards) === best ? i : -1)).filter(i => i >= 0);
   return {
-    phase: g.phase, you, host: hostIndex(g), size: g.size ?? 'small', limit: seatLimit(g), seats,
+    phase: g.phase, game: g.game ?? 'charpati', tp: tp && g.tp ? tpView(g, you) : null,
+    you, host: hostIndex(g), size: g.size ?? 'small', limit: seatLimit(g), seats,
     deckCount: g.deck.length,
     discardTop: g.discard.length ? { ...g.discard[g.discard.length - 1] } : null,
     cur: g.cur, step: g.step,
@@ -688,7 +1261,7 @@ export function viewFor(g: Game, you: number | null): View {
     drawn: g.drawn && you === g.cur && g.phase === 'play' ? { ...g.drawn } : null,
     peek: g.peek ? { ...g.peek } : null,
     timerSec: g.timerSec, deadline: g.deadline, round: g.round,
-    winners: end && g.endReason !== 'abandoned' ? g.seats.map((s, i) => (total(s.cards) === best ? i : -1)).filter(i => i >= 0) : null,
+    winners: end && g.endReason !== 'abandoned' ? (tp ? tpLeaders(g) : charpatiWinners()) : null,
     endReason: g.endReason,
     pausedUntil: inGame(g) && g.idleSince !== null ? g.idleSince + IDLE_END_MS : null,
     log: g.log.slice(-20),

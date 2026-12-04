@@ -28,7 +28,7 @@ export class Room extends Server<Env> {
   // Lets the join screen ask whether a room exists and has space.
   onRequest(): Response {
     const g = this.game;
-    return Response.json({ phase: g.phase, players: g.seats.length, size: g.size ?? 'small', open: g.phase === 'lobby' && g.seats.length < seatLimit(g) }, { headers: { 'Access-Control-Allow-Origin': '*' } });
+    return Response.json({ phase: g.phase, game: g.game ?? 'charpati', players: g.seats.length, size: g.size ?? 'small', open: g.phase === 'lobby' && g.seats.length < seatLimit(g) }, { headers: { 'Access-Control-Allow-Origin': '*' } });
   }
 
   onConnect(conn: Connection<ConnState>, ctx: ConnectionContext) {
