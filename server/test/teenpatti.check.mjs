@@ -103,7 +103,8 @@ while (rounds < 6 && Date.now() < deadline) {
       if (watcher.view.seats.some(s => s.cards.some(Boolean)) && watcher.view.tp.stage === 'bet') fail('the watcher sees cards');
     }
     const y = p.view.tp.you ?? mine;
-    p.send(y.show !== null ? { t: 'show' } : y.side !== null && rounds % 2 ? { t: 'sideshow' } : y.raise !== null && v.tp.stake < 40 ? { t: 'raise' } : { t: 'chaal' });
+    const deep = p.view.tp.seats[p.view.you].put > 300; // don't let one round bust both phones and end the game
+    p.send(y.show !== null ? { t: 'show' } : deep ? { t: 'pack' } : y.side !== null && rounds % 2 ? { t: 'sideshow' } : y.raise !== null && v.tp.stake < 40 ? { t: 'raise' } : { t: 'chaal' });
   }
   // A phone locks mid-round and comes back: same seat, same chips.
   if (rounds === 2 && !dropped && tp.stage === 'bet') {
@@ -119,7 +120,7 @@ while (rounds < 6 && Date.now() < deadline) {
   }
   await sleep(40);
 }
-if (rounds < 6) fail(`only ${rounds} rounds played`);
+if (rounds < 6) fail(`only ${rounds} rounds played (phase ${ritesh.view.phase}, stage ${ritesh.view.tp?.stage}, round ${ritesh.view.round}, cur ${ritesh.view.cur}). Last moves: ${ritesh.view.log.slice(-6).map(l => l.t).join(' | ')}`);
 if (!voted) fail('no vote after the planned rounds');
 const shown = ritesh.view.log.filter(l => /with|packed|split/.test(l.t)).length;
 
