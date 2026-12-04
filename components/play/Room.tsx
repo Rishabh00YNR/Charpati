@@ -14,7 +14,7 @@ import HostSheet from './HostSheet';
 type ServerMessage = { t: 'view'; view: View; now: number } | { t: 'seat'; token: string } | { t: 'kicked' } | { t: 'error'; msg: string };
 // Arriving from the Play screen: sit straight down (and for practice, add the bots and deal), at
 // the game picked there.
-type Auto = ({ go: 'host' } | { go: 'bots' } | { go: 'solo'; bots: number; sec: number }) & { game?: GameKind };
+type Auto = ({ go: 'host' } | { go: 'bots' } | { go: 'solo'; bots: number; sec: number; rounds?: number }) & { game?: GameKind };
 
 export default function Room({ code }: { code: string }) {
   const router = useRouter();
@@ -61,7 +61,7 @@ export default function Room({ code }: { code: string }) {
     if (p && (go === 'host' || go === 'bots')) setAuto({ go, game });
     // Practice: up to 4 bots on a phone, up to 7 on a laptop (a big table). Teen Patti works with just one.
     const most = layoutKind(window.innerWidth, window.innerHeight) === 'desktop' ? 7 : 4;
-    if (p && go === 'solo') setAuto({ go: 'solo', bots: Math.min(most, Math.max(game ? 1 : 2, Number(q.get('bots')) || 2)), sec: Number(q.get('t')) || 30, game });
+    if (p && go === 'solo') setAuto({ go: 'solo', bots: Math.min(most, Math.max(game ? 1 : 2, Number(q.get('bots')) || 2)), sec: Number(q.get('t')) || 30, rounds: Number(q.get('r')) || undefined, game });
     if (go) window.history.replaceState(null, '', window.location.pathname); // a reload or a shared link shouldn't repeat it
   }, []);
 
@@ -115,6 +115,7 @@ export default function Room({ code }: { code: string }) {
       if (auto.bots > 4) send({ t: 'size', size: 'big' });
       for (let i = 0; i < auto.bots; i++) send({ t: 'addBot' });
       send({ t: 'timer', sec: auto.sec });
+      if (auto.rounds) send({ t: 'rounds', n: auto.rounds });
       send({ t: 'start' });
     }
     setAuto('sent');

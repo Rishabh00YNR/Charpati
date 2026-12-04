@@ -3,7 +3,7 @@
 import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { BOT_NAMES, GEMS, type GameKind, type Gem } from '@/shared/engine';
-import { START_CHIPS, fmt } from '@/shared/teenpatti';
+import { ROUNDS, START_CHIPS, fmt } from '@/shared/teenpatti';
 import { GEM_COLOR, cleanCode, isCode, loadGame, loadProfile, newCode, roomInfo, saveGame, saveProfile, type Profile } from '@/lib/rooms';
 import { layoutKind } from './layout';
 
@@ -43,6 +43,7 @@ export default function PlayHome() {
   const [busy, setBusy] = useState(false);
   const [wide, setWide] = useState(false); // laptops and desktops can play at bigger tables
   const [game, setGame] = useState<GameKind>('charpati');
+  const [rounds, setRounds] = useState(ROUNDS.default);
   const info = GAMES.find(x => x.id === game) ?? GAMES[0];
   const botChoices = Array.from({ length: (wide ? 7 : 4) - info.min + 2 }, (_, i) => info.min - 1 + i);
   const pickGame = (g: GameKind) => {
@@ -76,7 +77,7 @@ export default function PlayHome() {
 
   const gameParam = game === 'teenpatti' ? '&game=tp' : '';
   const createTable = () => router.push(`/play/${newCode()}?go=host${gameParam}`);
-  const startSolo = () => router.push(`/play/${newCode()}?go=solo&bots=${bots}&t=${pace}${gameParam}`);
+  const startSolo = () => router.push(`/play/${newCode()}?go=solo&bots=${bots}&t=${pace}${gameParam}${game === 'teenpatti' ? `&r=${rounds}` : ''}`);
 
   function choose(a: 'friends' | 'solo' | 'join') {
     if (a === 'join') return go('join');
@@ -160,6 +161,16 @@ export default function PlayHome() {
           </span>
           <span>You{names.length > 1 ? `, ${names.slice(0, -1).join(', ')}` : ''} and {names[names.length - 1]}</span>
         </div>
+        {game === 'teenpatti' && (
+          <>
+            <span className="fl-caps fl-gap">ROUNDS</span>
+            <div className="fl-seg" role="radiogroup" aria-label="Rounds">
+              {[5, 10, 15, 20].map(r => (
+                <button key={r} type="button" role="radio" aria-checked={rounds === r} className={rounds === r ? 'on' : ''} onClick={() => setRounds(r)}><b>{r}</b><small>rounds</small></button>
+              ))}
+            </div>
+          </>
+        )}
         <span className="fl-caps fl-gap">TIME PER TURN</span>
         <div className="fl-seg" role="radiogroup" aria-label="Time per turn">
           {PACES.map(p => (

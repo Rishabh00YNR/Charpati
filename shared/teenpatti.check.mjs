@@ -119,7 +119,7 @@ function checkGame(g, label) {
   const chips = g.seats.reduce((a, s) => a + s.tp.chips + s.tp.put, 0);
   if (chips !== TOTAL(g.seats.length)) fail(`${label}: chips ${chips} != ${TOTAL(g.seats.length)}`);
   if (g.seats.some(s => s.tp.chips < 0 || s.tp.put < 0)) fail(`${label}: negative chips`);
-  const inRound = g.phase === 'play' && (tp.stage === 'bet' || tp.stage === 'side' || tp.stage === 'result');
+  const inRound = g.phase === 'play' && (tp.stage === 'bet' || tp.stage === 'side' || tp.stage === 'result' || tp.stage === 'vote');
   if (inRound || (g.phase === 'play' && tp.stage === 'call' && g.round > 0)) {
     const dealt = g.seats.reduce((a, s) => a + s.cards.length, 0);
     if (dealt + g.deck.length + tp.table.length !== 52) fail(`${label}: card count ${dealt} + ${g.deck.length} + ${tp.table.length}`);
@@ -133,7 +133,8 @@ function checkGame(g, label) {
       if (!t || !t.inHand || t.packed || t.allIn) fail(`${label}: turn given to seat ${g.cur} who can't bet`);
     }
     if (tp.stage === 'side' && (!tp.side || g.cur !== tp.side.to)) fail(`${label}: side show without a target`);
-    if (tp.stage !== 'result' && (g.seats[g.cur]?.bot ? g.botAt === null : g.deadline === null)) fail(`${label}: nothing will move the game on (stage ${tp.stage})`);
+    if (tp.stage !== 'result' && (tp.stage !== 'vote' && g.seats[g.cur]?.bot ? g.botAt === null : g.deadline === null)) fail(`${label}: nothing will move the game on (stage ${tp.stage})`);
+    if (tp.stage === 'call' && g.seats[tp.caller].bot && g.seats.some(s => !s.bot && !s.kicked && s.tp.chips > 0)) fail(`${label}: a bot calls while a person could`);
   }
   // Privacy: nobody sees cards they shouldn't, and seat passes never leak.
   const tokens = g.seats.map(s => s.token);
@@ -183,6 +184,17 @@ for (let n = 0; n < 250; n++) {
       break;
     }
     const tp = g.tp, cur = g.cur, me = g.seats[cur];
+    // The planned rounds are done: people vote, bots have voted stop, the host adds rounds.
+    if (tp.stage === 'vote') {
+      if (g.seats.some((s, i) => s.bot && !s.kicked && tp.votes[i] !== false)) fail(`${label}: a bot did not vote stop`);
+      g.seats.forEach((s, i) => { if (!s.bot && !s.kicked && apply(g, i, { t: 'vote', more: rng() < 0.5 }, now, rng) !== null) fail(`${label}: vote refused`); });
+      if (players > 1 && apply(g, 1, { t: 'more', n: 3 }, now, rng) === null) fail(`${label}: a guest added rounds`);
+      if (apply(g, 0, { t: 'more', n: 2 + Math.floor(rng() * 4) }, now, rng) !== null) fail(`${label}: host could not add rounds`);
+      if (g.tp.stage !== 'call' || g.tp.until <= g.round) fail(`${label}: no new call after adding rounds`);
+      stats.votes = (stats.votes || 0) + 1;
+      checkGame(g, label);
+      continue;
+    }
     // Anyone still in may look at their cards at any time.
     if ((tp.stage === 'bet' || tp.stage === 'side') && rng() < 0.15) {
       const who = Math.floor(rng() * players), t = g.seats[who].tp;
@@ -380,6 +392,60 @@ function rig(g, hands) {
   if (g.tp.stake !== STAKE_LIMIT || n !== Math.log2(STAKE_LIMIT / BOOT)) fail(`limit: stake ${g.tp.stake} after ${n} raises`);
   if (viewFor(g, seat).tp.you.raise !== null) fail('raise offered at the limit');
   if (apply(g, seat, { t: 'chaal' }, now, rng) !== null) fail('chaal at the limit');
+}
+{
+  // Rounds: the host sets them before the deal (at least 5); after the last one everyone votes, bots vote
+  // stop, the host adds more or the game ends when nobody decides.
+  const rng = rngFrom(41), g = newGame();
+  let now = 80_000_000;
+  join(g, 'Host', undefined, rng, now, true); join(g, 'Guest', undefined, rng, now, true);
+  apply(g, 0, { t: 'game', game: 'teenpatti' }, now, rng);
+  apply(g, 0, { t: 'addBot' }, now, rng);
+  if (apply(g, 0, { t: 'rounds', n: 4 }, now, rng) === null) fail('4 rounds accepted');
+  if (apply(g, 1, { t: 'rounds', n: 8 }, now, rng) === null) fail('a guest set the rounds');
+  if (apply(g, 0, { t: 'rounds', n: 6 }, now, rng) !== null || viewFor(g, 1).rounds !== 6) fail('host could not set 6 rounds');
+  apply(g, 0, { t: 'start' }, now, rng);
+  if (g.tp.until !== 6 || apply(g, 0, { t: 'rounds', n: 9 }, now, rng) === null) fail('rounds changed mid-game');
+  // Play rounds quickly: the caller calls Normal and everyone after them packs.
+  const playRound = () => {
+    const caller = g.cur;
+    if (g.seats[caller].bot) fail('a bot was asked to call');
+    apply(g, caller, { t: 'call', game: 'normal', cards: 3 }, now, rng);
+    for (let k = 0; k < 10 && g.tp.stage === 'bet'; k++) {
+      if (g.seats[g.cur].bot) { now = nextWake(g); tick(g, now, rng); } else apply(g, g.cur, { t: 'pack' }, now, rng);
+    }
+    if (g.tp.stage !== 'result') fail(`round did not end: ${g.tp.stage}`);
+    now = nextWake(g); tick(g, now, rng);
+  };
+  for (let r = 0; r < 6 && g.phase === 'play' && g.tp.stage === 'call'; r++) playRound();
+  if (g.tp.stage !== 'vote' || g.round !== 6) fail(`no vote after round 6 (stage ${g.tp.stage}, round ${g.round})`);
+  const v = viewFor(g, 1).tp;
+  if (v.votes[2] !== false || v.votes[0] !== null || v.votes[1] !== null) fail(`votes at the start: ${v.votes}`);
+  if (apply(g, 1, { t: 'vote', more: true }, now, rng) !== null || viewFor(g, 0).tp.votes[1] !== true) fail('guest vote');
+  if (apply(g, 1, { t: 'more', n: 2 }, now, rng) === null) fail('a guest added rounds');
+  if (apply(g, 0, { t: 'more', n: 0 }, now, rng) === null) fail('0 more rounds accepted');
+  if (apply(g, 0, { t: 'more', n: 2 }, now, rng) !== null || g.tp.until !== 8 || g.tp.stage !== 'call' || g.tp.votes !== null) fail('host could not add 2 rounds');
+  for (let r = 0; r < 2 && g.phase === 'play' && g.tp.stage === 'call'; r++) playRound();
+  if (g.tp.stage !== 'vote' || g.round !== 8) fail('no second vote after round 8');
+  // Nobody decides: the game ends, most chips wins.
+  tick(g, g.deadline - 1, rng);
+  if (g.phase !== 'play') fail('the vote ended early');
+  tick(g, g.deadline, rng);
+  if (g.phase !== 'end' || g.endReason !== 'rounds' || !viewFor(g, 0).winners?.length) fail('vote timeout should end the game');
+  // A new game uses the rounds the host set.
+  apply(g, 0, { t: 'rematch' }, now, rng);
+  if (g.tp.until !== 6 || g.round !== 0) fail('a new game should start over at 6 rounds');
+  // When a bot wins a round, the host calls the next one.
+  const h = newGame(), hr = rngFrom(47);
+  let t = 90_000_000;
+  join(h, 'Host', undefined, hr, t, true); join(h, 'Guest', undefined, hr, t, true);
+  apply(h, 0, { t: 'game', game: 'teenpatti' }, t, hr); apply(h, 0, { t: 'addBot' }, t, hr); apply(h, 0, { t: 'start' }, t, hr);
+  apply(h, 0, { t: 'call', game: 'normal', cards: 3 }, t, hr);
+  apply(h, 1, { t: 'pack' }, t, hr); // Guest packs; then the bot bets and the host packs too
+  while (h.tp.stage === 'bet') { if (h.seats[h.cur].bot) { t = nextWake(h); tick(h, t, hr); } else apply(h, h.cur, { t: 'pack' }, t, hr); }
+  if (h.tp.last?.winners[0] !== 2) fail(`the bot should have won: ${JSON.stringify(h.tp.last)}`);
+  tick(h, nextWake(h), hr);
+  if (h.tp.stage !== 'call' || h.tp.caller !== 0) fail(`a bot won, so the host should call; caller ${h.tp.caller}`);
 }
 {
   // Bad calls and moves are refused.

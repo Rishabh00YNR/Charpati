@@ -65,7 +65,7 @@ await watcher.open();
 await until(() => watcher.view, 'watcher view');
 
 const phones = [ritesh, chirag];
-let rounds = 0, dropped = false, acted = '';
+let rounds = 0, dropped = false, acted = '', voted = false;
 const deadline = Date.now() + 4 * 60_000;
 while (rounds < 6 && Date.now() < deadline) {
   const v = ritesh.view, tp = v.tp;
@@ -78,6 +78,16 @@ while (rounds < 6 && Date.now() < deadline) {
     rounds++;
     const games = ['normal', 'three', 'closest', 'ak47', 'love1947'];
     p.send({ t: 'call', game: games[rounds % 5], jokers: rounds % 2 ? 'odd' : 'none', cards: 2 + (rounds % 4), target: 45 });
+  } else if (tp.stage === 'vote') {
+    // The planned rounds (5 by default) are done: Chirag votes, the bot has voted stop, the host adds 3.
+    chirag.send({ t: 'vote', more: true });
+    await until(() => ritesh.view.tp.votes?.[2] === true, 'Chirag voted');
+    if (ritesh.view.tp.votes[1] !== false) fail('the bot did not vote stop');
+    chirag.send({ t: 'more', n: 9 });
+    await until(() => chirag.errors.some(e => /Only the host/.test(e)), 'a guest cannot add rounds');
+    ritesh.send({ t: 'more', n: 3 });
+    await until(() => ritesh.view.tp.stage === 'call' && ritesh.view.tp.until === ritesh.view.round + 3, 'three more rounds');
+    voted = true;
   } else if (tp.stage === 'side') {
     p.send({ t: 'reply', accept: rounds % 2 === 0 });
   } else if (tp.stage === 'bet') {
@@ -110,6 +120,7 @@ while (rounds < 6 && Date.now() < deadline) {
   await sleep(40);
 }
 if (rounds < 6) fail(`only ${rounds} rounds played`);
+if (!voted) fail('no vote after the planned rounds');
 const shown = ritesh.view.log.filter(l => /with|packed|split/.test(l.t)).length;
 
 ritesh.send({ t: 'endGame' });
@@ -119,6 +130,6 @@ if (ritesh.view.winners.some(i => ritesh.view.tp.seats[i].chips !== most)) fail(
 ritesh.send({ t: 'rematch' });
 await until(() => ritesh.view.phase === 'play' && ritesh.view.tp.stage === 'call' && ritesh.view.tp.seats.every(t => t.chips === 1000), 'new game, everyone back to 1,000');
 
-console.log(`Teen Patti online check passed: room ${code}, ${rounds} rounds (${shown} results logged), privacy OK, reconnect OK, watcher OK, end and new game OK.`);
+console.log(`Teen Patti online check passed: room ${code}, ${rounds} rounds (${shown} results logged), vote and 3 more rounds OK, privacy OK, reconnect OK, watcher OK, end and new game OK.`);
 [ritesh, chirag, watcher].forEach(p => p.ws.close());
 process.exit(0);

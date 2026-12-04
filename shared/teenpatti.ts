@@ -14,6 +14,10 @@ export const START_CHIPS = 1000;
 // few raises in a row could put the whole table all in in one round.
 export const STAKE_LIMIT = 8 * BOOT;
 export const TP_MIN_SEATS = 2;
+// How many rounds a game lasts: the host sets it before the deal. When they've been played, everyone
+// votes and the host decides whether to play more (any number) or stop.
+export const ROUNDS = { min: 5, max: 100, default: 5 };
+export const VOTE_SEC = 90; // time for the vote; if the host hasn't decided by then, the game ends
 export const CARDS = { min: 2, max: 5, default: 3 }; // cards each, picked by the caller
 export const TARGET = { min: 1, max: 999, default: 45 }; // Closest
 export const FACE_UP_JOKERS = 3; // Three Jokers: cards turned face up (always 3 different ranks)

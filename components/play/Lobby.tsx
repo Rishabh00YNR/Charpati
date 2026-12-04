@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import QRCode from 'qrcode';
 import { GEMS, handSize, minSeats, type GameKind, type Gem, type Move, type SeatView, type View } from '@/shared/engine';
-import { BOOT, START_CHIPS, fmt } from '@/shared/teenpatti';
+import { BOOT, ROUNDS, START_CHIPS, fmt } from '@/shared/teenpatti';
 import { GAME_NAME, GEM_COLOR } from '@/lib/rooms';
 
 type Props = {
@@ -150,6 +150,7 @@ const TIPS: Record<GameKind, { t: string; b: string }[]> = {
     { t: 'Blind or seen', b: `Everyone pays a ${BOOT}-chip boot. Play blind and a chaal costs the stake; look at your cards and it costs double.` },
     { t: 'Chaal, raise or pack', b: 'On your turn stay in (chaal), double the stake (raise) or fold (pack). With two left, ask for a show.' },
     { t: 'Trail beats everything', b: 'Trail, pure sequence, sequence, colour, pair, high card. With 4 or 5 cards your best three count. Jokers are any card.' },
+    { t: 'Rounds and the vote', b: `The host sets how many rounds to play (at least ${ROUNDS.min}). After the last one everyone votes, and the host decides whether to play more.` },
   ],
 };
 function Tips({ game }: { game: GameKind }) {
@@ -292,6 +293,22 @@ function HostFlow({ code, view, send, inviteUrl, onShare, onCopy, wide }: Props)
       <span className="fl-caps fl-gap">GAME</span>
       <Seg<GameKind> label="Game" value={view.game} onPick={game => send({ t: 'game', game })}
         options={[{ value: 'charpati', top: 'Charpati', sub: 'Memory, 3+ players' }, { value: 'teenpatti', top: 'Teen Patti', sub: 'Chips, 2+ players' }]} />
+      {tp && (
+        <>
+          <span className="fl-caps fl-gap">ROUNDS</span>
+          <div className="fl-rounds">
+            <button type="button" className="fl-round" onClick={() => send({ t: 'rounds', n: view.rounds - 1 })} disabled={view.rounds <= ROUNDS.min} aria-label="One round fewer"><Icon d="M6 12h12" size={20} w={2.4} /></button>
+            <span className="val"><b>{view.rounds}</b><small>rounds</small></span>
+            <button type="button" className="fl-round" onClick={() => send({ t: 'rounds', n: view.rounds + 1 })} disabled={view.rounds >= ROUNDS.max} aria-label="One round more"><Icon d={I.plus} size={20} w={2.4} /></button>
+            <div className="picks">
+              {[5, 10, 15, 20].map(r => (
+                <button key={r} type="button" className={view.rounds === r ? 'on' : ''} onClick={() => send({ t: 'rounds', n: r })}>{r}</button>
+              ))}
+            </div>
+          </div>
+          <p className="fl-hint"><Icon d={I.info} size={16} w={2} />At least {ROUNDS.min}. After the last round everyone votes, and you decide whether to play more.</p>
+        </>
+      )}
       <span className="fl-caps fl-gap">TIME PER TURN</span>
       <Seg label="Time per turn" value={view.timerSec} onPick={sec => send({ t: 'timer', sec })}
         options={PACES.map(x => ({ value: x.sec, top: `${x.sec}s`, sub: x.name }))} />
@@ -301,7 +318,7 @@ function HostFlow({ code, view, send, inviteUrl, onShare, onCopy, wide }: Props)
       <button type="button" className="btn big fl-cta" onClick={() => send({ t: 'start', fill: need > 0 })}>
         <Icon d={I.cards} size={20} w={2} />{need ? `Add ${need} bot${need > 1 ? 's' : ''} and deal` : 'Deal the cards'}
       </button>
-      <p className="fl-foot">{tp ? `Everyone starts with ${fmt(START_CHIPS)} chips. You call the first round.` : 'Everyone gets 45 seconds to memorise their cards.'}</p>
+      <p className="fl-foot">{tp ? `${view.rounds} rounds. Everyone starts with ${fmt(START_CHIPS)} chips, and you call the first round.` : 'Everyone gets 45 seconds to memorise their cards.'}</p>
     </Page>
   );
 }

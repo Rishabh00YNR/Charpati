@@ -522,4 +522,23 @@ button.pl-c::before { content: ""; position: absolute; inset: -5px; }
 .pl-board.tp-board.phone h3 { font-size: 26px; }
 .pl-board.tp-board.phone .grid { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 
+/* Rounds: the host sets them before the deal, and everyone votes after the last one */
+.fl-rounds { display: flex; align-items: center; gap: 10px; }
+.fl-rounds .fl-round:disabled { opacity: .35; cursor: not-allowed; }
+.fl-rounds .val { min-width: 56px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.fl-rounds .val b { font: 700 26px/1 var(--f-card); color: var(--gold-hi); font-variant-numeric: tabular-nums; }
+.fl-rounds .val small { font: 600 11px/1 var(--f-ui); color: var(--muted); }
+.fl-rounds .picks { flex: 1; display: flex; gap: 6px; justify-content: flex-end; }
+.fl-rounds .picks button { width: 44px; height: 40px; border: 0; border-radius: 12px; background: #120C1D; color: var(--ivory); font: 700 14px/1 var(--f-ui); cursor: pointer; box-shadow: inset 0 0 0 1px rgba(230, 195, 111, .25); }
+.fl-rounds .picks button.on { background: rgba(230, 195, 111, .16); color: var(--gold-hi); box-shadow: inset 0 0 0 1.5px var(--gold); }
+.tp-vote .tally, .tp-tally { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; }
+.tp-vote .tally span, .tp-tally span { padding: 2px 9px; border-radius: 999px; background: rgba(14, 9, 24, .85); box-shadow: inset 0 0 0 1px rgba(183, 170, 203, .35); font: 700 11px/16px var(--f-ui); color: var(--muted); white-space: nowrap; }
+.tp-vote .tally span.yes, .tp-tally span.yes { color: var(--gold-hi); box-shadow: inset 0 0 0 1px var(--gold); }
+.tp-vote .tally span.no, .tp-tally span.no { color: #F4A79C; box-shadow: inset 0 0 0 1px rgba(232, 80, 63, .6); }
+.k-desktop .tp-vote .tally span { font-size: 13px; line-height: 20px; }
+.tp-tally { justify-content: flex-start; }
+.tp-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 6px; }
+.tp-two .btn.big { width: 100%; padding: 0 12px; }
+.tp-call .note { margin: 0; font: 500 12px/1.35 var(--f-ui); color: var(--muted); text-align: center; }
+
 @keyframes tp-breathe { 0%, 100% { box-shadow: 0 0 0 1px #5E4318, 0 10px 24px -6px rgba(0, 0, 0, .8), 0 0 18px rgba(230, 195, 111, .4); } 50% { box-shadow: 0 0 0 1px #5E4318, 0 10px 24px -6px rgba(0, 0, 0, .8), 0 0 34px rgba(230, 195, 111, .75); } }

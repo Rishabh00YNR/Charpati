@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from 'react';
 import { CardFace } from '@/components/Card';
 import type { Card } from '@/shared/engine';
-import { CARDS, JOKER_PICKS, STAKE_LIMIT, TARGET, TP_GAMES, fmt, tpGame, type JokerPick, type TpCall, type TpGameId } from '@/shared/teenpatti';
+import { CARDS, JOKER_PICKS, ROUNDS, STAKE_LIMIT, TARGET, TP_GAMES, fmt, tpGame, type JokerPick, type TpCall, type TpGameId } from '@/shared/teenpatti';
 import { GEM_COLOR } from '@/lib/rooms';
 import { hOf, type Box } from './layout';
 import { Flights } from './motion';
@@ -21,6 +21,7 @@ const Coin = ({ big = false }: { big?: boolean }) => <i className={`tp-coin${big
 const ENDED: Record<string, string> = {
   chips: 'Nobody else has chips left.',
   bots: 'Only bots had chips left.',
+  rounds: 'All the rounds are played. Most chips wins.',
   host: 'The host ended the game. Most chips wins.',
   abandoned: 'Everyone left, so the game ended.',
 };
@@ -36,7 +37,8 @@ export default function TpTable({ code, view, send, now, fx, kind, onShare, onHo
   const gem = (s: number) => GEM_COLOR[seats[s]?.gem ?? 'topaz'];
   const nameOf = (p: number) => seats[p]?.name ?? '';
   const playing = phase === 'play';
-  const actor = playing && tp.stage !== 'result' ? view.cur : -1; // whose move the table is waiting for
+  const actor = playing && tp.stage !== 'result' && tp.stage !== 'vote' ? view.cur : -1; // whose move the table is waiting for
+  const voting = playing && tp.stage === 'vote';
   const myMove = you !== null && actor === you && !me?.bot;
   const secsLeft = view.deadline ? Math.max(0, Math.ceil((view.deadline - now) / 1000)) : null;
   const ringLeft = view.deadline ? Math.min(1, Math.max(0, (view.deadline - now) / (view.timerSec * 1000))) : 0;
@@ -49,7 +51,7 @@ export default function TpTable({ code, view, send, now, fx, kind, onShare, onHo
 
   // The call panel opens by itself when it's your call; you can hide it to look at the table.
   const [callOpen, setCallOpen] = useState(true);
-  const callKey = `${view.round}:${tp.stage}:${tp.caller}`;
+  const callKey = `${view.round}:${tp.stage}:${tp.caller}:${tp.until}`;
   useEffect(() => { setCallOpen(true); }, [callKey]);
 
   const tableBox = (i: number): Box | null => {
@@ -135,7 +137,7 @@ export default function TpTable({ code, view, send, now, fx, kind, onShare, onHo
   if (playing && (tp.stage === 'bet' || tp.stage === 'side')) {
     middle = (
       <>
-        <span className="tp-game" style={{ left: L.game.x, top: L.game.y }}>{gameTitle(tp.call)} · {tp.call.cards} cards</span>
+        <span className="tp-game" style={{ left: L.game.x, top: L.game.y }}>Round {view.round}/{tp.until} · {gameTitle(tp.call)} · {tp.call.cards} cards</span>
         <span className="tp-cap" style={{ left: L.jokers.x, top: L.pot.y }}>JOKERS</span>
         {tp.table.length
           ? tp.table.map((c, i) => {
@@ -164,7 +166,7 @@ export default function TpTable({ code, view, send, now, fx, kind, onShare, onHo
       <div className="pl-center-box banner tp-banner" role="status" style={centerBox}>
         <b>{title}</b>
         <span>{how}</span>
-        <small>{gameTitle(tp.call)} · {tp.call.cards} cards</small>
+        <small>Round {view.round} of {tp.until} · {gameTitle(tp.call)} · {tp.call.cards} cards</small>
       </div>
     );
   } else if (playing && tp.stage === 'call') {
@@ -172,8 +174,23 @@ export default function TpTable({ code, view, send, now, fx, kind, onShare, onHo
     middle = (
       <div className="pl-center-box tp-wait" role="status" style={centerBox}>
         {tp.caller === you
-          ? <><b className="tp-big">Your call</b><span className="small">Pick the game, the jokers and the cards.</span></>
-          : <><span className="small">{caller?.name} is calling round {view.round + 1}</span>{!caller?.bot && secsLeft !== null && <span className="count">{secsLeft}</span>}</>}
+          ? <><b className="tp-big">Your call</b><span className="small">Round {view.round + 1} of {tp.until}: pick the game, the jokers and the cards.</span></>
+          : <><span className="small">{caller?.name} is calling round {view.round + 1} of {tp.until}</span>{!caller?.bot && secsLeft !== null && <span className="count">{secsLeft}</span>}</>}
+      </div>
+    );
+  } else if (voting) {
+    const votes = tp.votes ?? [];
+    middle = (
+      <div className="pl-center-box tp-wait tp-vote" role="status" style={centerBox}>
+        <b className="tp-big">Play more?</b>
+        <span className="small">All {view.round} rounds are played. {nameOf(view.host)} decides{secsLeft !== null ? ` · ${secsLeft}s` : ''}.</span>
+        <div className="tally">
+          {seats.map((s, i) => (s.kicked || i === view.host ? null : (
+            <span key={s.id} className={votes[i] === true ? 'yes' : votes[i] === false ? 'no' : ''}>
+              {i === you ? 'You' : s.name} {votes[i] === true ? '· more' : votes[i] === false ? '· stop' : '· …'}
+            </span>
+          )))}
+        </div>
       </div>
     );
   }
@@ -253,6 +270,16 @@ export default function TpTable({ code, view, send, now, fx, kind, onShare, onHo
   } else if (phase === 'end') {
     if (isHost) { btns = B('Play again', () => send({ t: 'rematch' })); msg = 'Same table, everyone back to 1,000 chips.'; soft = true; }
     else { msg = `Waiting for ${nameOf(view.host) || 'the host'} to start a new game.`; soft = true; }
+  } else if (voting) {
+    const mineVote = tp.votes?.[you] ?? null;
+    if (isHost) {
+      msg = 'All the rounds are played. Play more rounds, or end the game?';
+      if (!callOpen) btns = B('Decide', () => setCallOpen(true));
+    } else {
+      const host = nameOf(view.host);
+      msg = mineVote === true ? `You voted to play more. ${host} decides.` : mineVote === false ? `You voted to stop. ${host} decides.` : `Vote: play more rounds, or stop? ${host} decides.`;
+      btns = <>{Act('Stop', null, () => send({ t: 'vote', more: false }), mineVote !== false)}{Act('Play more', null, () => send({ t: 'vote', more: true }), mineVote === false)}</>;
+    }
   } else if (me?.bot && !me.kicked) {
     msg = 'You missed a few turns, so a bot is playing for you.';
     btns = B('Take my seat back', () => send({ t: 'takeBack' }));
@@ -354,7 +381,53 @@ export default function TpTable({ code, view, send, now, fx, kind, onShare, onHo
         <CallSheet key={callKey} last={tp.call} round={view.round + 1} players={tp.seats.filter((t, i) => !t.out && !seats[i].kicked).length} secs={secsLeft}
           onDeal={c => send({ t: 'call', ...c })} onHide={() => setCallOpen(false)} />
       )}
+      {voting && isHost && callOpen && (
+        <MoreSheet key={callKey} names={seats.map((s, i) => (s.kicked || i === view.host ? null : s.name))} votes={tp.votes ?? []} secs={secsLeft}
+          onMore={n => send({ t: 'more', n })} onEnd={() => send({ t: 'endGame' })} onHide={() => setCallOpen(false)} />
+      )}
     </div>
+  );
+}
+
+// ---- The host, after the planned rounds: play more (any number), or end the game ----
+function MoreSheet({ names, votes, secs, onMore, onEnd, onHide }: {
+  names: (string | null)[]; votes: (boolean | null)[]; secs: number | null; onMore: (n: number) => void; onEnd: () => void; onHide: () => void;
+}) {
+  const [more, setMore] = useState('5');
+  const n = Math.round(Number(more));
+  const ok = n >= 1 && n <= ROUNDS.max;
+  const yes = votes.filter(v => v === true).length, no = votes.filter(v => v === false).length;
+  const waiting = names.filter((nm, i) => nm !== null && votes[i] === null).length;
+  return (
+    <>
+      <div className="pl-sheet-bg" onClick={onHide} />
+      <form className="pl-sheet tp-call" role="dialog" aria-modal="true" aria-labelledby="more-h" onSubmit={e => { e.preventDefault(); if (ok) onMore(n); }}>
+        <div className="hd">
+          <h2 id="more-h">Play more rounds?</h2>
+          <span className="cnt">{secs !== null ? `${secs}s` : ''}</span>
+          <button type="button" className="fl-textbtn" onClick={onHide}>See the table</button>
+        </div>
+        <p className="fixed">{yes} want more, {no} want to stop{waiting ? `, ${waiting} still voting` : ''}. Bots always vote stop.</p>
+        <div className="tp-tally">
+          {names.map((nm, i) => (nm === null ? null : (
+            <span key={i} className={votes[i] === true ? 'yes' : votes[i] === false ? 'no' : ''}>{nm} · {votes[i] === true ? 'more' : votes[i] === false ? 'stop' : '…'}</span>
+          )))}
+        </div>
+        <label className="cap" htmlFor="tp-more">HOW MANY MORE ROUNDS?</label>
+        <div className="tp-target">
+          <input id="tp-more" className="fl-input" inputMode="numeric" value={more} onChange={e => setMore(e.target.value.replace(/\D/g, '').slice(0, 3))} aria-invalid={!ok} />
+          {[1, 3, 5, 10, 20].map(x => (
+            <button key={x} type="button" className={n === x ? 'on' : ''} onClick={() => setMore(String(x))}>{x}</button>
+          ))}
+        </div>
+        {!ok && <p className="err">Pick 1 to {ROUNDS.max} rounds.</p>}
+        <div className="tp-two">
+          <button type="button" className="btn ghost big" onClick={onEnd}>End the game</button>
+          <button type="submit" className="btn big" disabled={!ok}>Play {ok ? n : ''} more</button>
+        </div>
+        {secs !== null && <p className="note">If you don’t decide in time, the game ends and most chips wins.</p>}
+      </form>
+    </>
   );
 }
 

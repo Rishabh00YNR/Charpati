@@ -50,6 +50,8 @@ A room plays Charpati or Teen Patti: pick it on the Play screen, or the host pic
 
 Then the usual betting: blind or seen, chaal, raise (the stake doubles, up to 8 boots), pack, show when two are left, side show with the player before you. All-in players can only win what they matched (side pots).
 
+The host sets how many rounds to play (at least 5). After the last one everyone votes play more or stop (bots vote stop), and the host adds any number of rounds or ends the game. If a bot wins a round, the host calls the next game, so a person always picks it.
+
 - `shared/teenpatti.ts`: the games, hand ranking (jokers, best three of four or five, two-card hands), Closest, splitting the pot, and the bots' sense of their chances. Pure functions; phones use them too.
 - `shared/engine.ts`: the round itself (calling, boot, betting, show, side show, timers, bots), next to Charpati's rules. `viewFor()` hides every card a player may not see.
 - `components/play/TpTable.tsx` (with `tpLayout.ts` and `tpMotion.tsx`): the table, the caller's panel, results and the final standings.
